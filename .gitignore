@@ -1,0 +1,14 @@
+# Build output. The same page is kept at the top level as index.html.
+dist/
+
+# Downloaded for the tests: sample walking videos, the body-tracking model, npm packages
+dl/
+vendor/
+node_modules/
+
+# Test output, the Office schema files, and scratch scripts from early development
+test/shots/
+test/data/
+test/xsd/
+test/scratch/
+__pycache__/

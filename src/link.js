@@ -1,0 +1,516 @@
+/* Gait Tracker app, link: a phone as a wireless camera.
+   The phone opens this same page in "camera mode" and sends its live picture straight to the
+   computer over an encrypted direct connection (WebRTC). To find each other, the two devices pass
+   a few set-up messages through a public pairing service. Those messages are sealed with a key
+   that only the code on the computer's screen carries, so the service cannot read or alter them. */
+
+const SIGNAL = Object.assign({ host: '0.peerjs.com', port: 443, path: '/', key: 'peerjs', secure: true }, CONFIG.signal || {});
+const ICE_SERVERS = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const STATION_KEY = 'gait-tracker/station';
+const LINK_TIMES = Object.assign({ retry: 3000, giveUp: 3 * 60000, standby: 2 * 3600000 }, CONFIG.linkTimes || {});
+const RETRY_MS = LINK_TIMES.retry;        // phone: pause between attempts to reach the computer
+const GIVE_UP_MS = LINK_TIMES.giveUp;     // phone: stop trying after this long without the computer
+const STANDBY_MS = LINK_TIMES.standby;    // phone: how long to stay on call after the computer closes its camera
+
+const randomChars = (n) => { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, (b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join(''); };
+function b64u(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function unb64u(text) { const s = atob(text.replace(/-/g, '+').replace(/_/g, '/')); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
+
+/* Sealing: AES-GCM with the 128-bit secret from the code. A message that was not sealed with the
+   same secret fails to open and is ignored. */
+const Seal = {
+  key: (secret) => crypto.subtle.importKey('raw', unb64u(secret), 'AES-GCM', false, ['encrypt', 'decrypt']),
+  async close(key, obj) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const box = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
+    return { iv: b64u(iv), box: b64u(new Uint8Array(box)) };
+  },
+  async open(key, p) {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(p.iv) }, key, unb64u(p.box));
+    return JSON.parse(new TextDecoder().decode(plain));
+  },
+};
+
+/**
+ * A line to the pairing service (the PeerJS server protocol): two browsers that know each other's
+ * id can pass short messages. Everything sent here is sealed; messages are handled one at a time,
+ * in the order they arrive.
+ */
+function Wire(id, token, secret, on) {
+  let ws = null, beat = 0, shut = false, tries = 0, timer = 0;
+  let inbox = Promise.resolve(), outbox = Promise.resolve();
+  const keyP = Seal.key(secret);
+  const url = (SIGNAL.secure ? 'wss' : 'ws') + '://' + SIGNAL.host + ':' + SIGNAL.port + (SIGNAL.path || '/').replace(/\/?$/, '/') +
+    'peerjs?key=' + encodeURIComponent(SIGNAL.key) + '&id=' + id + '&token=' + token + '&version=1.5.4';
+  const raw = (m) => { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; };
+  function connect() {
+    if (shut) return;
+    let sock, opened = false, grace = 0;
+    try { sock = ws = new WebSocket(url); } catch (e) { on.down(); return retry(); }
+    const up = () => { if (opened || ws !== sock || shut) return; opened = true; tries = 0; on.up(); };
+    // The service greets a new client with OPEN, but says nothing when it re-attaches one it still
+    // remembers (same id and token, after a dropped connection). A socket that stays open is up.
+    sock.onopen = () => { clearInterval(beat); beat = setInterval(() => raw({ type: 'HEARTBEAT' }), 5000); grace = setTimeout(up, 1500); };
+    sock.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type === 'OPEN') up();
+      else if (m.type === 'ID-TAKEN') { clearTimeout(grace); shut = true; on.refused('taken'); }
+      else if (m.type === 'ERROR') { clearTimeout(grace); on.refused('error'); }
+      else if (m.payload && m.payload.box) inbox = inbox.then(async () => on.message(m.type, m.src, await Seal.open(await keyP, m.payload))).catch(() => {});
+      else if (m.type === 'EXPIRE' || m.type === 'LEAVE') inbox = inbox.then(() => on.message(m.type, m.src, {})).catch(() => {});
+    };
+    sock.onclose = () => { clearTimeout(grace); if (ws !== sock) return; clearInterval(beat); if (!shut) { on.down(); retry(); } };
+    sock.onerror = () => {};
+  }
+  function retry() { clearTimeout(timer); tries++; timer = setTimeout(connect, Math.min(8000, 700 * tries)); }
+  connect();
+  return {
+    get ready() { return !!ws && ws.readyState === 1; },
+    send(type, dst, obj) { outbox = outbox.then(async () => raw({ type, dst, payload: await Seal.close(await keyP, obj) })).catch(() => false); return outbox; },
+    close() { shut = true; clearInterval(beat); clearTimeout(timer); outbox.then(() => { try { if (ws) ws.close(); } catch (e) { /* already closed */ } }); },
+  };
+}
+
+/* The computer's pairing details live for as long as this browser tab does: a reload keeps the same
+   code, closing the tab retires it. */
+function stationCard(renew) {
+  const fresh = () => ({ id: 'gt-' + randomChars(12), token: randomChars(12), secret: b64u(crypto.getRandomValues(new Uint8Array(16))), phone: '' });
+  try {
+    const have = renew ? null : JSON.parse(sessionStorage.getItem(STATION_KEY) || 'null');
+    if (have && /^gt-[a-z0-9]{12}$/.test(have.id) && have.token && /^[\w-]{22}$/.test(have.secret)) return have;
+    const made = fresh();
+    sessionStorage.setItem(STATION_KEY, JSON.stringify(made));
+    return made;
+  } catch (e) { return stationCard.memory && !renew ? stationCard.memory : (stationCard.memory = fresh()); }
+}
+function rememberPhone(card, phone) { card.phone = phone; try { sessionStorage.setItem(STATION_KEY, JSON.stringify(card)); } catch (e) { /* kept in memory only */ } }
+
+const Link = {
+  /** Why a phone cannot be used as the camera from here, or '' if it can. */
+  blocker() {
+    if (!/^https?:$/.test(location.protocol)) return 'file';
+    if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined') return 'unsupported';
+    if (!window.isSecureContext || !window.crypto || !crypto.subtle) return 'insecure';
+    return '';
+  },
+  /** The pairing details in a phone link: #cam=<id>.<secret> */
+  parse(hash) { const m = /[#&]cam=(gt-[a-z0-9]{12})\.([\w-]{22})(?:&|$)/.exec(hash || ''); return m ? { id: m[1], secret: m[2] } : null; },
+
+  /**
+   * The computer's side: wait for a phone, accept its picture.
+   * on.state(name, detail): opening | waiting | offline | refused | connecting | connected | stalled | failed | left
+   * on.stream(mediaStream, [width, height] of the phone's camera picture), on.stats({ fps, w, h, route })
+   * on.recording({ id, ok }), on.progress(id, fraction), on.clip({ id, blob }): footage recorded on the phone
+   */
+  host(on, renew) {
+    const card = stationCard(renew);
+    let pc = null, peer = '', sid = '', early = [], ready = false, poll = 0, done = false, ring = 0;
+    let chan = null, inbound = null;      // the side channel to the phone, and a recording on its way in
+    const url = location.href.split('#')[0] + '#cam=' + card.id + '.' + card.secret;
+    // What the phone says on the side channel: whether it is recording, then the recording itself in pieces.
+    const fromPhone = (data) => {
+      if (typeof data !== 'string') {
+        if (!inbound) return;
+        inbound.parts.push(data); inbound.got += data.byteLength;
+        if (on.progress) on.progress(inbound.id, inbound.got / Math.max(1, inbound.size));
+        return;
+      }
+      let m;
+      try { m = JSON.parse(data); } catch (e) { return; }
+      if (m.op === 'recording' && on.recording) on.recording(m);
+      else if (m.op === 'clip' && m.size > 0 && m.size < 2e9) inbound = { id: m.id, size: m.size, mime: String(m.mime || 'video/mp4'), parts: [], got: 0 };
+      else if (m.op === 'clip-end' || m.op === 'clip-fail') {
+        const c = inbound && inbound.id === m.id ? inbound : null;
+        if (c) inbound = null;
+        if (on.clip) on.clip({ id: m.id, blob: m.op === 'clip-end' && c && c.got === c.size ? new Blob(c.parts, { type: c.mime }) : null });
+      }
+    };
+    // A phone that paired earlier in this tab is waiting to be called back: ring it for a while.
+    const ringPhone = () => {
+      clearInterval(ring);
+      let rings = 0;
+      const once = () => { if (done || pc || !card.phone || ++rings > 30) { clearInterval(ring); return; } if (wire.ready) wire.send('OFFER', card.phone, { ring: true }); };
+      ring = setInterval(once, 4000);
+      once();
+    };
+    const drop = () => {
+      clearInterval(poll); poll = 0;
+      if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; try { pc.close(); } catch (e) { /* already closed */ } }
+      pc = null; early = []; ready = false; chan = null;
+      if (inbound) { const id = inbound.id; inbound = null; if (on.clip) on.clip({ id, blob: null }); }     // a recording cut off part-way
+    };
+    function watch(mine) {
+      clearInterval(poll);
+      poll = setInterval(async () => {
+        if (pc !== mine) { clearInterval(poll); return; }
+        try {
+          const rep = await mine.getStats(), by = {};
+          let inb = null, pairId = null;
+          rep.forEach((r) => { by[r.id] = r; if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) inb = r; if (r.type === 'transport' && r.selectedCandidatePairId) pairId = r.selectedCandidatePairId; });
+          if (!pairId) rep.forEach((r) => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pairId = r.id; });
+          const cp = pairId && by[pairId], kinds = cp ? [by[cp.localCandidateId], by[cp.remoteCandidateId]].map((c) => c && c.candidateType) : [];
+          on.stats({ fps: inb && inb.framesPerSecond, w: inb && inb.frameWidth, h: inb && inb.frameHeight, route: kinds.includes('relay') ? 'relay' : kinds.includes('srflx') ? 'internet' : 'local' });
+        } catch (e) { /* statistics are optional */ }
+      }, 1000);
+    }
+    async function accept(src, p) {
+      const old = peer;
+      drop();
+      if (old && old !== src) wire.send('LEAVE', old, { why: 'replaced' });
+      peer = src; sid = p.sid;
+      rememberPhone(card, src);
+      const mine = pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      mine.onicecandidate = (e) => { if (e.candidate) wire.send('CANDIDATE', src, { sid: p.sid, candidate: e.candidate.toJSON() }); };
+      mine.ontrack = (e) => { if (pc === mine) on.stream(e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]), Array.isArray(p.size) ? p.size : null); };
+      mine.ondatachannel = (e) => { if (pc !== mine) return; chan = e.channel; chan.binaryType = 'arraybuffer'; chan.onmessage = (ev) => { if (pc === mine) fromPhone(ev.data); }; };
+      mine.onconnectionstatechange = () => {
+        if (pc !== mine) return;
+        const s = mine.connectionState;
+        if (s === 'connected') { on.state('connected'); watch(mine); }
+        else if (s === 'disconnected') on.state('stalled');
+        else if (s === 'failed') { drop(); on.state('failed'); }
+      };
+      on.state('connecting');
+      try {
+        await mine.setRemoteDescription(p.sdp);
+        ready = true;
+        await mine.setLocalDescription(await mine.createAnswer());
+        if (pc !== mine) return;
+        await wire.send('ANSWER', src, { sid: p.sid, sdp: mine.localDescription.toJSON() });
+        for (const c of early) mine.addIceCandidate(c).catch(() => {});
+        early = [];
+      } catch (e) { if (pc === mine) { drop(); on.state('failed'); } }
+    }
+    const wire = Wire(card.id, card.token, card.secret, {
+      up: () => { if (!pc) { on.state('waiting'); ringPhone(); } },
+      down: () => { if (!pc || pc.connectionState !== 'connected') on.state('offline'); },
+      refused: (why) => on.state('refused', why),
+      message: (type, src, p) => {
+        if (type === 'OFFER' && p.sdp && p.sid) return accept(src, p);
+        if (src !== peer) return undefined;
+        if (type === 'CANDIDATE' && pc && p.sid === sid && p.candidate) { if (ready) pc.addIceCandidate(p.candidate).catch(() => {}); else early.push(p.candidate); }
+        else if (type === 'LEAVE' && p.why) { drop(); peer = ''; rememberPhone(card, ''); on.state('left'); }
+        return undefined;
+      },
+    });
+    on.state('opening');
+    return {
+      url,
+      get connected() { return !!pc && pc.connectionState === 'connected'; },
+      /** Send the phone an instruction over the direct link; false if it could not be sent. */
+      order(obj) { try { if (chan && chan.readyState === 'open') { chan.send(JSON.stringify(obj)); return true; } } catch (e) { /* the channel closed under us */ } return false; },
+      close() {
+        if (done) return;
+        done = true;
+        clearInterval(ring);
+        const p = peer;
+        drop();
+        if (p) wire.send('LEAVE', p, { why: 'closed' });
+        wire.close();
+      },
+    };
+  },
+
+  /**
+   * The phone's side: call the computer and send it the camera picture. getTrack() returns the
+   * current camera track.
+   * on.state(name): opening | calling | nohost | connecting | connected | stalled | lost | offline | ended | replaced | gaveup
+   * on.order(obj): an instruction from the computer, such as { op: 'rec', on: true, id }
+   */
+  guest(target, getTrack, on) {
+    const id = 'gp-' + randomChars(12);
+    let pc = null, sid = '', sender = null, timer = 0, idle = 0, done = false, since = Date.now(), ready = false, early = [], wasUp = false, standby = false, chan = null;
+    const drop = () => {
+      clearTimeout(timer);
+      if (pc) { pc.onicecandidate = pc.onconnectionstatechange = null; try { pc.close(); } catch (e) { /* already closed */ } }
+      pc = null; sender = null; ready = false; early = []; chan = null;
+    };
+    const ended = () => { if (wasUp) { wasUp = false; since = Date.now(); } };
+    // While resting (told to wait, or given up) the phone can still be called back by the computer.
+    // After a long rest it lets go of the line altogether.
+    const rest = () => { clearTimeout(idle); idle = setTimeout(() => { if (done) return; done = true; drop(); wire.close(); on.state('gaveup'); }, STANDBY_MS); };
+    const later = (ms) => {
+      clearTimeout(timer);
+      if (done || standby) return;
+      if (Date.now() - since > GIVE_UP_MS) { drop(); on.state('gaveup'); rest(); return; }
+      timer = setTimeout(call, ms);
+    };
+    async function sharpen(s) {
+      try { const p = s.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}]; p.encodings[0].maxBitrate = 6000000; await s.setParameters(p); } catch (e) { /* the browser keeps its own limits */ }
+    }
+    async function call() {
+      if (done) return;
+      clearTimeout(idle);
+      drop();
+      if (!wire.ready) return;        // the line's own retry calls again when it is back
+      const my = sid = randomChars(8);
+      const mine = pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const track = getTrack();
+      if (!track) { drop(); return; }
+      try { track.contentHint = 'motion'; } catch (e) { /* a hint only */ }
+      const shot = track.getSettings ? track.getSettings() : {};
+      sender = mine.addTrack(track, new MediaStream([track]));
+      // A side channel on the same direct link: the computer's instructions in, recorded footage out.
+      const ch = chan = mine.createDataChannel('gait');
+      ch.binaryType = 'arraybuffer';
+      ch.onmessage = (e) => { if (pc !== mine || typeof e.data !== 'string' || !on.order) return; try { on.order(JSON.parse(e.data)); } catch (x) { /* not an instruction */ } };
+      mine.onicecandidate = (e) => { if (e.candidate) wire.send('CANDIDATE', target.id, { sid: my, candidate: e.candidate.toJSON() }); };
+      mine.onconnectionstatechange = () => {
+        if (pc !== mine) return;
+        const s = mine.connectionState;
+        if (s === 'connected') { clearTimeout(timer); wasUp = true; since = Date.now(); on.state('connected'); sharpen(sender); }
+        else if (s === 'disconnected') {
+          on.state('stalled');
+          clearTimeout(timer);
+          timer = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') { ended(); on.state('lost'); call(); } }, 7000);
+        } else if (s === 'failed') { ended(); on.state('lost'); later(1500); }
+      };
+      try {
+        await mine.setLocalDescription(await mine.createOffer());
+        if (pc !== mine) return;
+        await wire.send('OFFER', target.id, { sid: my, sdp: mine.localDescription.toJSON(), size: [shot.width || 0, shot.height || 0] });
+        if (pc !== mine) return;
+        on.state('calling');
+        timer = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') { on.state('nohost'); later(RETRY_MS); } }, 12000);
+      } catch (e) { if (pc === mine) { on.state('lost'); later(RETRY_MS); } }
+    }
+    const wire = Wire(id, randomChars(12), target.secret, {
+      up: () => { if (!standby && (!pc || pc.connectionState !== 'connected')) call(); },
+      down: () => { if (!pc || pc.connectionState !== 'connected') on.state('offline'); },
+      refused: () => on.state('offline'),
+      message: async (type, src, p) => {
+        if (src !== target.id) return;
+        if (type === 'OFFER' && p.ring) { standby = false; since = Date.now(); on.state('calling'); await call(); }
+        else if (type === 'ANSWER' && pc && p.sid === sid && p.sdp) {
+          const mine = pc;
+          try {
+            await mine.setRemoteDescription(p.sdp);
+            if (pc !== mine) return;
+            ready = true;
+            for (const c of early) mine.addIceCandidate(c).catch(() => {});
+            early = [];
+            on.state('connecting');
+            clearTimeout(timer);
+            timer = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') { on.state('lost'); later(500); } }, 20000);
+          } catch (e) { if (pc === mine) later(RETRY_MS); }
+        } else if (type === 'CANDIDATE' && pc && p.sid === sid && p.candidate) { if (ready) pc.addIceCandidate(p.candidate).catch(() => {}); else early.push(p.candidate); }
+        else if (type === 'EXPIRE') { if (!standby && (!pc || pc.connectionState !== 'connected')) { on.state('nohost'); later(RETRY_MS); } }
+        else if (type === 'LEAVE') {
+          // Without a reason it comes from the pairing service (the computer's line dropped), not
+          // from the computer. A picture that is still flowing is left alone.
+          if (!p.why) { if (!standby && (!pc || pc.connectionState !== 'connected')) { on.state('nohost'); later(RETRY_MS); } return; }
+          ended(); drop();
+          if (p.why === 'replaced') { done = true; wire.close(); on.state('replaced'); }
+          else if (p.why === 'closed') { standby = true; on.state('ended'); rest(); }
+          else { on.state('lost'); later(RETRY_MS); }
+        }
+      },
+    });
+    on.state('opening');
+    return {
+      get over() { return done; },
+      retry() { if (done) return; standby = false; since = Date.now(); on.state('calling'); clearTimeout(timer); timer = setTimeout(call, 0); },
+      swap(track) { return sender ? sender.replaceTrack(track) : Promise.resolve(); },
+      /** Say something to the computer over the direct link. */
+      tell(obj) { try { if (chan && chan.readyState === 'open') { chan.send(JSON.stringify(obj)); return true; } } catch (e) { /* the channel closed under us */ } return false; },
+      /** Pass a finished recording to the computer, in small pieces, without flooding the link. */
+      async sendClip(clipId, blob, progress) {
+        const ch = chan, PIECE = 16384;
+        if (!ch || ch.readyState !== 'open') return false;
+        try {
+          ch.send(JSON.stringify({ op: 'clip', id: clipId, size: blob.size, mime: blob.type }));
+          ch.bufferedAmountLowThreshold = 1 << 20;
+          for (let at = 0; at < blob.size; at += 1 << 20) {
+            const buf = await blob.slice(at, at + (1 << 20)).arrayBuffer();
+            for (let o = 0; o < buf.byteLength; o += PIECE) {
+              if (ch !== chan || ch.readyState !== 'open') return false;
+              if (ch.bufferedAmount > (4 << 20)) await new Promise((res) => { const go = () => { ch.removeEventListener('bufferedamountlow', go); clearTimeout(t); res(); }; const t = setTimeout(go, 3000); ch.addEventListener('bufferedamountlow', go); });
+              ch.send(buf.slice(o, o + PIECE));
+            }
+            if (progress) progress(Math.min(1, (at + buf.byteLength) / blob.size));
+          }
+          ch.send(JSON.stringify({ op: 'clip-end', id: clipId }));
+          return true;
+        } catch (e) { return false; }
+      },
+      close() {
+        clearTimeout(idle);
+        if (done) { drop(); return; }
+        done = true;
+        drop();
+        if (wire.ready) wire.send('LEAVE', target.id, { why: 'stopped' });
+        wire.close();
+      },
+    };
+  },
+};
+
+/* ------------------------------------------------------------------ footage: recording a stream as a video file */
+/* A camera's own picture keeps one size, so it can go into the kind of file every player opens
+   (H.264 in MP4). A picture arriving over the link changes size as the link sharpens or softens it,
+   and that needs a file kind that allows it. Each list is tried in order. */
+const FOOTAGE_STEADY = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01F', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+const FOOTAGE_SHIFTING = ['video/mp4;codecs=avc3.640028', 'video/mp4;codecs=avc3.42E01F', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+function startRecorder(stream, types, bitsPerSecond) {
+  if (typeof MediaRecorder === 'undefined' || !stream) return null;
+  let mime = '';
+  for (const t of types) { try { if (MediaRecorder.isTypeSupported(t)) { mime = t; break; } } catch (e) { /* try the next */ } }
+  try {
+    const rec = new MediaRecorder(stream, Object.assign({ videoBitsPerSecond: bitsPerSecond || 5000000 }, mime ? { mimeType: mime } : {}));
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.start(1000);
+    return { rec, chunks };
+  } catch (e) { return null; }
+}
+/** Stop a recorder and hand back the finished video (or null if nothing was recorded). */
+function endRecorder(r) {
+  return new Promise((resolve) => {
+    if (!r) { resolve(null); return; }
+    let over = false;
+    const done = () => { if (over) return; over = true; resolve(r.chunks.length ? new Blob(r.chunks, { type: (r.rec.mimeType || 'video/webm').split(';')[0] }) : null); };
+    if (r.rec.state === 'inactive') { done(); return; }
+    r.rec.onstop = () => setTimeout(done, 0);
+    r.rec.onerror = done;
+    try { r.rec.stop(); } catch (e) { done(); }
+    setTimeout(done, 5000);
+  });
+}
+
+/* ------------------------------------------------------------------ the code a phone scans */
+function qrSvg(text, label) {
+  const q = qrcode(0, 'M');
+  q.addData(text);
+  q.make();
+  const n = q.getModuleCount(), quiet = 4, size = n + quiet * 2;
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += 'M' + (c + quiet) + ' ' + (r + quiet) + 'h1v1h-1z';
+  return sv('svg', { viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': label, 'shape-rendering': 'crispEdges' },
+    sv('rect', { width: size, height: size, fill: '#ffffff' }), sv('path', { d, fill: '#000000' }));
+}
+
+/* ------------------------------------------------------------------ the phone's screen in camera mode */
+function initPhone(target) {
+  document.body.classList.add('phone-cam');
+  document.title = 'Gait Tracker camera';
+  const view = $('#view-phone'), video = $('#p-video'), pill = $('#p-state'), card = $('#p-card'), bar = $('#p-bar'), errBox = $('#p-err'), hint = $('#p-hint'), again = $('#p-again');
+  view.hidden = false;
+  let stream = null, link = null, facing = 'environment', lock = null;
+  const WORDS = {
+    opening: 'Reaching the pairing service…',
+    calling: 'Looking for the computer…',
+    nohost: 'The computer is not answering yet. Keep its pairing code on the screen.',
+    connecting: 'Computer found. Connecting…',
+    connected: 'Sending the picture to the computer',
+    stalled: 'Connection interrupted. Trying again…',
+    lost: 'Connection lost. Trying again…',
+    offline: 'No connection to the pairing service. Check the phone’s internet. Trying again…',
+    ended: 'The computer closed its camera. This phone reconnects when it opens again.',
+    replaced: 'Another phone took over as the camera.',
+    gaveup: 'The computer did not answer. Scan the code on the computer again, or press Try again.',
+  };
+  const show = (state) => {
+    pill.textContent = WORDS[state] || '';
+    pill.dataset.tone = state === 'connected' ? 'on' : (state === 'gaveup' || state === 'replaced' || state === 'offline') ? 'off' : 'wait';
+    pill.hidden = !WORDS[state];
+    again.hidden = state !== 'gaveup';
+  };
+  const fail = (text) => { errBox.textContent = text; errBox.hidden = false; };
+  // The computer asks for each walk to be recorded here as well: the phone's own recording is
+  // sharper than the picture that crosses the link. It is passed on afterwards and not kept.
+  const takeNote = $('#p-take');
+  const note = (text) => { takeNote.textContent = text || ''; takeNote.hidden = !text; };
+  let take = null;
+  async function endTake(wanted) {
+    const t = take;
+    take = null;
+    if (!t) { if (wanted && link) link.tell({ op: 'clip-fail', id: wanted }); return; }
+    const blob = await endRecorder(t.own);
+    if (!wanted || wanted !== t.id || !link) { note(''); return; }
+    if (!blob) { link.tell({ op: 'clip-fail', id: t.id }); note(''); return; }
+    note('Sending the recording to the computer…');
+    const ok = await link.sendClip(t.id, blob, (f) => note('Sending the recording to the computer, ' + Math.round(100 * f) + '%'));
+    if (!ok && link) link.tell({ op: 'clip-fail', id: t.id });
+    note(ok ? '' : 'The recording could not be sent. The computer keeps its own copy.');
+    if (!ok) setTimeout(() => { if (!take) note(''); }, 6000);
+  }
+  function order(m) {
+    if (!m || m.op !== 'rec' || !stream) return;
+    if (!m.on) { endTake(m.id); return; }
+    endTake(null);
+    const own = startRecorder(stream, FOOTAGE_STEADY);
+    if (own) { take = { id: m.id, own }; note('Recording the walk'); }
+    if (link) link.tell({ op: 'recording', id: m.id, ok: !!own });
+  }
+  const HINT = hint.textContent;
+  const turnHint = () => { hint.textContent = (window.innerHeight > window.innerWidth ? 'For a side view, turn the phone sideways. ' : '') + HINT; };
+  turnHint();
+  window.addEventListener('resize', turnHint);
+  const camera = () => navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+  async function awake() {
+    try { if (navigator.wakeLock && !document.hidden) lock = await navigator.wakeLock.request('screen'); } catch (e) { /* the screen may dim; the hint says to keep it on */ }
+  }
+  async function start() {
+    errBox.hidden = true;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fail('This browser will not allow camera use on this address. The page has to be opened from an https address.');
+    if (Link.blocker()) return fail('This browser cannot make a direct video link. Try the phone’s main browser (Safari or Chrome).');
+    try { stream = await camera(); }
+    catch (e) {
+      return fail(/NotAllowed|Permission|denied/i.test(String(e && (e.name + e.message)))
+        ? 'Camera use was not allowed. Allow the camera for this page in the browser’s settings, then press Start the camera again.'
+        : 'The camera could not be started. Close other apps that use the camera and try again.');
+    }
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    card.hidden = true; bar.hidden = false; hint.hidden = false;
+    awake();
+    connect();
+  }
+  function connect() {
+    if (link) link.close();
+    link = Link.guest(target, () => stream.getVideoTracks()[0], { state: show, order });
+  }
+  function stop() {
+    endTake(null);
+    if (link) link.close();
+    link = null;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+    try { if (lock) lock.release(); } catch (e) { /* already released */ }
+    lock = null;
+    card.hidden = false; bar.hidden = true; hint.hidden = true; pill.hidden = true; again.hidden = true;
+  }
+  async function flip() {
+    if (!stream) return;
+    facing = facing === 'environment' ? 'user' : 'environment';
+    try {
+      let next;
+      // Some phones cannot open a second camera while the first is running: then let go of the first.
+      try { next = await camera(); } catch (e) { stream.getTracks().forEach((t) => t.stop()); next = await camera(); }
+      const old = stream;
+      stream = next;
+      video.srcObject = next;
+      video.play().catch(() => {});
+      if (link) await link.swap(next.getVideoTracks()[0]);
+      old.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      facing = facing === 'environment' ? 'user' : 'environment';
+      if (stream.getVideoTracks()[0].readyState === 'ended') { try { stream = await camera(); video.srcObject = stream; video.play().catch(() => {}); if (link) await link.swap(stream.getVideoTracks()[0]); } catch (x) { stop(); fail('The camera could not be started again. Press Start the camera.'); } }
+    }
+  }
+  $('#p-start').addEventListener('click', start);
+  $('#p-stop').addEventListener('click', stop);
+  $('#p-flip').addEventListener('click', flip);
+  again.addEventListener('click', () => { if (!stream) return; if (link && !link.over) link.retry(); else connect(); });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden || !stream) return;
+    awake();
+    // Phones stop the camera while the page is in the background; start it again on return.
+    if (stream.getVideoTracks()[0].readyState === 'ended') {
+      try { const next = await camera(); stream = next; video.srcObject = next; video.play().catch(() => {}); if (link) { await link.swap(next.getVideoTracks()[0]); link.retry(); } } catch (e) { stop(); }
+    }
+  });
+  window.GaitTrackerPhone = { get state() { return pill.textContent; } };
+}
