@@ -13,8 +13,9 @@ before relying on them. The page says so on every screen, and so does every file
 
 There are two ways to run it. They are the same tool and look the same.
 
-- **In a browser:** open `index.html` in a current browser (Chrome, Edge, Safari or Firefox), or
-  open the address GitHub Pages gives it. Nothing has to be installed, and it works on phones.
+- **In a browser:** open <https://arbies9.github.io/Gait-Tracker/> in a current browser (Chrome,
+  Edge, Safari or Firefox), or open `index.html` from a copy of this repository. Nothing has to be
+  installed, and it works on phones.
 - **As a desktop app, for Windows and Mac:** download the installer from the repository's
   [Releases page](https://github.com/arbies9/Gait-Tracker/releases/latest). The body-tracking
   engine is built into the app, so it measures a walk with no internet connection. See
