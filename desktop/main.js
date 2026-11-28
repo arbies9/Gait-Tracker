@@ -225,7 +225,8 @@ async function runSelfTest() {
 }
 
 /* ------------------------------------------------------------------ start */
-if (!app.requestSingleInstanceLock()) app.quit();
+// One window at a time; opening the app again brings that window forward. A self-test stands apart.
+if (!SELF_TEST && !app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {

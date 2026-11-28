@@ -61,6 +61,46 @@ jobs:
         working-directory: desktop
         run: node self-test.mjs
 
+      # The file people download is the installer, so that is tried too: installed the way a user
+      # would install it, and the installed app is made to test itself.
+      - name: Install it on Windows and test the installed app
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/Gait-Tracker-Setup-*.exe).FullName
+          # Wait for the installer itself, not for anything it starts.
+          $run = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          if (-not $run.WaitForExit(180000)) { Write-Output "::error title=Windows installer::The installer was still running after three minutes"; exit 1 }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\gait-tracker\Gait Tracker.exe'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $app)) {
+            Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            Write-Output "::error title=Windows installer::The installer ran but the app is not at $app"
+            exit 1
+          }
+          Start-Sleep -Seconds 3
+          Get-Process 'Gait Tracker' -ErrorAction SilentlyContinue | Stop-Process -Force
+          $shortcut = Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Gait Tracker.lnk')
+          Write-Output "::notice title=Windows installer::Installed to $app. Desktop shortcut: $shortcut. Installer size: $([math]::Round((Get-Item $setup).Length / 1MB)) MB."
+          node self-test.mjs "--app=$app"
+
+      - name: Open the disk image on the Mac and test the app inside it
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          dmg=$(ls dist/Gait-Tracker-*-mac.dmg)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint /tmp/gt-dmg
+          mkdir -p /tmp/gt-app
+          ditto "/tmp/gt-dmg/Gait Tracker.app" "/tmp/gt-app/Gait Tracker.app"
+          hdiutil detach /tmp/gt-dmg
+          bin="/tmp/gt-app/Gait Tracker.app/Contents/MacOS/Gait Tracker"
+          codesign --verify --deep --strict "/tmp/gt-app/Gait Tracker.app"
+          echo "::notice title=Mac disk image::Holds an app for $(lipo -archs "$bin"), signed: $(codesign -dv "/tmp/gt-app/Gait Tracker.app" 2>&1 | grep -E 'Signature|flags' | tr '\n' ' '). Disk image size: $(( $(stat -f%z "$dmg") / 1048576 )) MB."
+          node self-test.mjs "--app=$bin"
+          # The same app holds an Intel program too. Try it through Rosetta where this machine has it.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then node self-test.mjs "--app=$bin" --intel; else echo "::notice title=Mac disk image::This machine has no Rosetta, so the Intel half was not run."; fi
+
       - name: List what was built
         working-directory: desktop
         run: ls -la dist
