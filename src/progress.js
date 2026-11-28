@@ -1,0 +1,158 @@
+/* Gait Tracker app, progress: what changed for one patient between two visits. */
+
+/* A visit is one patient on one date. Sessions saved on the same date (a side view and a front
+   view, or repeat walks) are read together: for each measure, the average of the sessions that
+   have it. Sessions whose tracking was poor are left out when the visit has better ones. */
+function visitsOf(sessions) {
+  const days = new Map();
+  for (const s of sessions) { if (!days.has(s.date)) days.set(s.date, []); days.get(s.date).push(s); }
+  return [...days.keys()].sort().map((date) => {
+    const list = days.get(date), sound = list.filter((s) => !(s.q && s.q.level === 'bad'));
+    return { date, list, use: sound.length ? sound : list, poor: !sound.length, notes: [...new Set(list.map((s) => s.note).filter(Boolean))] };
+  });
+}
+function visitValue(visit, get) {
+  const vals = visit.use.map(get).filter(isNum);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+}
+
+const saved = (key) => (s) => (s.m || {})[key];
+const firstLimb = (key) => (s) => (s.m || {})[key + limbs(s.side).a];
+const leanToFirst = (s) => { const v = (s.m || {}).leanSide; return isNum(v) ? (s.side === 'right' ? -v : v) : undefined; };
+const asPercent = (get) => (s) => { const v = get(s); return isNum(v) ? 100 * v : undefined; };
+
+/* The measures compared between visits.
+   better: 'up' (higher is the usual aim), 'down' (lower), 'even' (closer to zero), or null (reported
+   without a better-or-worse reading). floor: the smallest change treated as real, in the measure's
+   own unit. alts: the same measure in its preferred unit first, then a fallback. */
+const PROGRESS = [
+  { label: 'Walking speed', better: 'up', alts: [
+    { get: saved('speedMps'), unit: 'm/s', d: 2, floor: 0.05, metric: 'speedMps' },
+    { get: saved('speed'), unit: 'leg lengths/s', d: 2, floor: 0.06, metric: 'speed' }] },
+  { label: 'Cadence', better: null, alts: [{ get: saved('cadence'), unit: 'steps/min', d: 0, floor: 3, metric: 'cadence' }] },
+  { label: 'Step time, difference between the legs', better: 'even', side: 'longer on', words: ['more even', 'less even'], alts: [{ get: legDifference('stepTime'), unit: '%', d: 0, floor: 5, metric: 'stepTimeDiff' }] },
+  { label: 'Time on the ground, difference between the legs', better: 'even', side: 'longer on', words: ['more even', 'less even'], alts: [{ get: legDifference('stanceTime'), unit: '%', d: 0, floor: 5, metric: 'stanceDiff' }] },
+  { label: 'Step length, difference between the legs', better: 'even', side: 'longer on', words: ['more even', 'less even'], alts: [{ get: legDifference('stepLen'), unit: '%', d: 0, floor: 8, metric: 'stepLenDiff' }] },
+  { label: 'Double support', hint: 'share of the stride with both feet on the ground', better: 'down', alts: [{ get: saved('dsPct'), unit: '%', d: 0, floor: 3, metric: 'dsPct' }] },
+  { label: 'Stride time variability', hint: 'spread from stride to stride', better: 'down', alts: [{ get: saved('strideCv'), unit: '%', d: 1, floor: 1, metric: 'strideCv' }] },
+  { label: 'Knee bend range', limb: true, better: null, alts: [{ get: firstLimb('kneeRange'), unit: '°', d: 0, floor: 5, metric: 'kneeRange' }] },
+  { label: 'Trunk forward lean', better: null, alts: [{ get: saved('leanFwd'), unit: '°', d: 1, floor: 2, metric: 'leanFwd' }] },
+  { label: 'Trunk sway, side to side', better: 'down', alts: [{ get: saved('swayRange'), unit: '°', d: 1, floor: 1.5, metric: 'swayRange' }] },
+  { label: 'Trunk lean to one side', better: 'even', side: 'toward', words: ['closer to upright', 'further from upright'], alts: [{ get: leanToFirst, unit: '°', d: 1, floor: 1.5, metric: 'leanSide' }] },
+  { label: 'Pelvic tilt range', better: null, alts: [{ get: saved('pelvicRange'), unit: '°', d: 1, floor: 2, metric: 'pelvicRange' }] },
+  { label: 'Stance width', better: null, alts: [
+    { get: saved('stanceWidthCm'), unit: 'cm', d: 0, floor: 3, metric: 'stanceWidth' },
+    { get: asPercent(saved('stanceWidth')), unit: '% of leg length', d: 0, floor: 3, metric: 'stanceWidth' }] },
+];
+const CALLS = {
+  better: { word: 'Better', mark: '✓', tone: 'good' },
+  worse: { word: 'Worse', mark: '!', tone: 'bad' },
+  same: { word: 'No clear change', mark: '≈', tone: '' },
+  higher: { word: 'Higher', mark: '↑', tone: '' },
+  lower: { word: 'Lower', mark: '↓', tone: '' },
+};
+
+/** Compare an earlier value a with a later value b for one measure. */
+function readChange(row, alt, a, b) {
+  const size = (v) => (row.better === 'even' ? Math.abs(v) : v);
+  const delta = size(b) - size(a);
+  if (Math.abs(delta) < alt.floor) return { call: 'same', delta };
+  if (!row.better) return { call: delta > 0 ? 'higher' : 'lower', delta };
+  return { call: (row.better === 'up' ? delta > 0 : delta < 0) ? 'better' : 'worse', delta };
+}
+
+function progressSection(mine, pickMetric) {
+  const wrap = el('section', { class: 'section prog', 'aria-labelledby': 'h-progress' }, el('h2', { id: 'h-progress', text: 'Progress' }));
+  const visits = visitsOf(mine);
+  if (visits.length < 2) {
+    wrap.append(el('p', { class: 'lede', text: 'One visit is saved for this patient so far. After a second visit is saved, this shows what got better, what got worse and what did not clearly change.' }));
+    return wrap;
+  }
+  const dates = visits.map((v) => v.date);
+  let from = dates.includes(S.history.from) ? S.history.from : dates[0];
+  let to = dates.includes(S.history.to) ? S.history.to : dates[dates.length - 1];
+  if (from >= to) { from = dates[0]; to = dates[dates.length - 1]; }
+  const va = visits.find((v) => v.date === from), vb = visits.find((v) => v.date === to);
+  const L = limbs(vb.list[vb.list.length - 1].side);
+
+  const withUnit = (v, alt) => v.toFixed(alt.d) + (alt.unit === '°' || alt.unit.charAt(0) === '%' ? '' : ' ') + alt.unit;
+  // A size of change, without trailing zeros: "7 points", "0.27 m/s", "2°".
+  const amount = (v, alt) => { const n = String(+Math.abs(v).toFixed(alt.d)); return alt.unit.charAt(0) === '%' ? n + (n === '1' ? ' point' : ' points') : n + (alt.unit === '°' ? '' : ' ') + alt.unit; };
+  const sideName = (v) => (L.sided ? (v > 0 ? 'prosthetic' : 'intact') : (v > 0 ? 'left' : 'right'));
+  const shown = (row, alt, v) => (row.better === 'even' ? withUnit(Math.abs(v), alt) : withUnit(v, alt));
+  const sideWords = (row, alt, v) => (Math.abs(v) < 0.5 * Math.pow(10, -alt.d) ? 'the same on both sides' : row.side + ' the ' + sideName(v) + ' side');
+
+  const rows = [];
+  for (const row of PROGRESS) {
+    const alt = row.alts.find((x) => isNum(visitValue(va, x.get)) && isNum(visitValue(vb, x.get)));
+    if (!alt) continue;
+    const a = visitValue(va, alt.get), b = visitValue(vb, alt.get);
+    const series = visits.map((v) => ({ date: v.date, v: visitValue(v, alt.get) })).filter((p) => isNum(p.v));
+    rows.push({ row, alt, a, b, series, read: readChange(row, alt, a, b) });
+  }
+
+  const option = (v) => ({ value: v.date, text: niceDate(v.date, true) + (v.notes.length ? ' · ' + v.notes.join(', ').slice(0, 28) : '') });
+  const pick = (label, id, value, list, fn) => el('div', { class: 'field' }, el('label', { for: id, text: label }),
+    el('select', { id, on: { change: (e) => fn(e.target.value) } }, list.map((o) => el('option', { value: o.value, selected: o.value === value, text: o.text }))));
+  wrap.append(el('div', { class: 'toolbar' },
+    pick('Compare the visit of', 'h-from', from, visits.slice(0, -1).map(option), (v) => { S.history.from = v; S.history.to = v >= to ? dates[dates.length - 1] : to; renderHistory(); }),
+    pick('with the visit of', 'h-to', to, visits.slice(1).map(option), (v) => { S.history.to = v; S.history.from = v <= from ? dates[0] : from; renderHistory(); })));
+
+  if (!rows.length) {
+    wrap.append(el('p', { class: 'lede', text: 'These two visits have no measure in common, most likely because one was filmed from the side and the other from the front. Pick two visits filmed the same way.' }));
+    return wrap;
+  }
+  const count = (c) => rows.filter((r) => r.read.call === c).length;
+  const days = Math.round(dayNumber(to) - dayNumber(from)), span = days >= 14 ? Math.round(days / 7) + ' weeks' : days + (days === 1 ? ' day' : ' days');
+  const other = count('higher') + count('lower');
+  wrap.append(el('p', { class: 'p-sum' },
+    el('strong', { text: count('better') + ' better, ' + count('worse') + ' worse, ' + count('same') + ' with no clear change' }),
+    (other ? ', ' + other + ' changed without a better-or-worse reading' : '') + '. ' + niceDate(from, from.slice(0, 4) !== to.slice(0, 4)) + ' to ' + niceDate(to, true) + ', ' + span + ' apart.'));
+  for (const v of [va, vb]) if (v.poor) wrap.append(el('p', { class: 'note', text: 'Tracking was poor at the ' + niceDate(v.date) + ' visit, so its numbers are less dependable.' }));
+
+  wrap.append(el('div', { class: 'prows', role: 'list' }, rows.map((r) => {
+    const { row, alt, a, b, read } = r, c = CALLS[read.call];
+    const name = row.limb ? row.label + ', ' + L.A.toLowerCase() + ' leg' : row.label;
+    const detail = read.call === 'same' ? 'within about ' + amount(alt.floor, alt)
+      : row.better === 'even' ? amount(read.delta, alt) + ' ' + row.words[read.delta < 0 ? 0 : 1]
+      : (read.delta > 0 ? '+' : '−') + amount(read.delta, alt);
+    const under = row.better === 'even'
+      ? (sideWords(row, alt, a) === sideWords(row, alt, b) ? sideWords(row, alt, b) : 'was ' + sideWords(row, alt, a) + ', now ' + sideWords(row, alt, b))
+      : row.hint || '';
+    return el('div', { class: 'prow', role: 'listitem' },
+      el('div', { class: 'p-name' },
+        el('button', { class: 'p-link', type: 'button', title: 'Show this measure on the chart below', text: name, on: { click: () => pickMetric(alt.metric) } }),
+        under ? el('span', { class: 'p-under', text: under }) : null),
+      sparkline(r.series, from, to, row.better === 'even'),
+      el('div', { class: 'p-vals' }, el('span', { text: shown(row, alt, a).replace(/ .*$/, '') }), el('span', { class: 'p-arrow', 'aria-hidden': 'true', text: '→' }), el('span', { class: 'sr', text: ' to ' }), el('b', { text: shown(row, alt, b) })),
+      el('div', { class: 'p-call' }, el('span', { class: 'p-mark ' + c.tone, 'aria-hidden': 'true', text: c.mark }), el('div', {}, el('b', { text: c.word }), el('span', { class: 'p-under', text: detail }))));
+  })));
+
+  wrap.append(el('details', { class: 'method' },
+    el('summary', { text: 'How these calls are made' }),
+    el('p', { text: 'Each measure is compared between the two visits picked above. Where a visit has more than one saved session, their average is used, leaving out sessions with poor tracking when the visit has better ones. The small line beside each measure shows every visit, with the two compared visits as solid dots.' }),
+    el('p', { text: 'A change is called only when it is bigger than a rough allowance for measuring error: 0.05 m/s for speed, 3 steps a minute for cadence, 5 points for differences between the legs (8 for step length), 3 points for double support, 1 point for stride variability, 5° for knee range and about 2° for trunk angles. Anything smaller is shown as no clear change. The allowances are working values, informed by published tests of video gait analysis and by this tool’s checks on simulated walkers. They have not been validated on patients.' }),
+    el('p', { text: 'Better means a move in the direction rehabilitation usually aims for: faster walking, smaller differences between the legs, less double support, a steadier rhythm, less trunk sway. Cadence, joint ranges, forward lean, pelvic tilt and stance width are reported as higher or lower without a verdict, because the right direction depends on the patient. Whether a change matters is a clinical judgement.' })));
+  return wrap;
+}
+
+/** Every visit's value for one measure as a small line; the two compared visits are solid dots. */
+function sparkline(series, from, to, absolute) {
+  const box = el('span', { class: 'p-spark' });
+  if (series.length < 2) return box;
+  const W = 124, H = 32, pad = 5;
+  const xs = series.map((p) => dayNumber(p.date)), ys = series.map((p) => (absolute ? Math.abs(p.v) : p.v));
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (y1 - y0 < 1e-9) { y0 -= 1; y1 += 1; }
+  const X = (d) => pad + (W - 2 * pad) * (x1 === x0 ? 0.5 : (d - x0) / (x1 - x0));
+  const Y = (v) => pad + (H - 2 * pad) * (1 - (v - y0) / (y1 - y0));
+  const svg = sv('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, 'aria-hidden': 'true' });
+  svg.append(sv('path', { d: series.map((p, i) => (i ? 'L' : 'M') + X(xs[i]).toFixed(1) + ',' + Y(ys[i]).toFixed(1)).join(''), fill: 'none', stroke: 'var(--ink-2)', 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  series.forEach((p, i) => {
+    const key = p.date === from || p.date === to;
+    svg.append(sv('circle', { cx: X(xs[i]).toFixed(1), cy: Y(ys[i]).toFixed(1), r: key ? 3.6 : 2.2, fill: key ? 'var(--ink)' : 'var(--paper)', stroke: key ? 'var(--paper)' : 'var(--ink-2)', 'stroke-width': key ? 1.5 : 1.2 }));
+  });
+  box.append(svg);
+  return box;
+}

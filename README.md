@@ -1,1 +1,84 @@
-# Gait-Tracker
+# Gait Tracker
+
+Walking analysis from video, for prosthetics follow-up. It is one self-contained web page. It
+measures a patient's walk from a video file, from a camera connected to the computer, or from a
+phone used as a wireless camera, and it keeps each patient's sessions so that changes between
+visits can be followed.
+
+It is not a medical device, and it has not been validated against a gait laboratory.
+
+## Using it
+
+Open `index.html` in a current browser (Chrome, Edge, Safari or Firefox). Nothing has to be installed.
+
+- **A video file, or a camera on the computer:** works from the file as it is.
+- **A phone as a wireless camera:** the phone has to open the same page, so the page must be opened
+  from an `https` address. GitHub Pages is enough: turn Pages on for the `main` branch in the
+  repository's settings, then open the address it gives on the computer.
+
+The first time a walk is measured, the page downloads its body-tracking software (MediaPipe Pose
+Landmarker) from public servers. The video is analysed in the browser and is not uploaded. The
+Filming guide and the Privacy section inside the page say more.
+
+## What a walk leaves
+
+| File | What it is |
+|---|---|
+| `<code>_<date>_<time>.mp4` | The footage, as it was filmed |
+| `<code>_<date>_<time>_tracking.mp4` | The same footage with the skeleton, a bar under each foot on the ground, a key to the colours and a clock drawn on |
+| `<code>_<date>_<time>_data.xlsx` | An Excel workbook: a first sheet that looks like the results page, then sheets with every number |
+
+The History page has its own Excel download: one patient's progress between two visits, a chart of
+every measure over time, and a table of every saved session.
+
+Saved sessions stay in the browser's own storage on that computer, separately for each address the
+page is opened from. Download a backup from the History page, and restore it after moving the page
+to a new address.
+
+## Building it
+
+The page is put together from the files in `src/`:
+
+    node build.mjs
+
+That writes `index.html`, and the same page as `dist/gait-tracker.html` for the tests.
+
+| File | Holds |
+|---|---|
+| `src/engine.js` | The gait analysis: foot contacts, timing, step length, joint angles, balance |
+| `src/synth.js` | A simulated walker, for the built-in examples and the tests |
+| `src/app-a.js` | Helpers, saved sessions, the pose model, reading a video frame by frame |
+| `src/app-b.js` | The skeleton drawn over the video, and the charts |
+| `src/link.js` | A phone as a wireless camera, and recording the footage |
+| `src/progress.js` | What changed for a patient between two visits |
+| `src/xlsx.js` | A small writer for Excel workbooks |
+| `src/export.js` | The Excel workbooks, and the video with the tracking drawn on |
+| `src/app-c.js` | The three screens and what the buttons do |
+| `src/vendor-qr.js` | A QR code generator by someone else (see below), minified |
+| `src/template.html`, `src/styles.css` | The page itself and how it looks |
+
+## Tests
+
+`test/` holds the checks used while the tool was built: the analysis on simulated walkers, the page
+in a headless browser, the phone link between two browser windows, the saved videos, and the Excel
+files.
+
+The analysis checks run anywhere that has Node:
+
+    node test/engine.test.cjs
+
+The others were written for the workspace the tool was built in. They point at fixed paths there
+for Chrome, Playwright, a sample walking video, a local copy of MediaPipe and LibreOffice, so those
+paths need changing before they run somewhere else. The sample videos, the tracking model and the
+Office schema files they use are not kept in this repository.
+
+## Other people's work
+
+- **MediaPipe Tasks Vision and the Pose Landmarker model** (Google, Apache License 2.0) do the body
+  tracking. They are not in this repository: the page downloads them when a walk is first measured.
+  While it runs, MediaPipe reports statistics about its own use to Google; the page's Privacy
+  section describes this.
+- **QR Code Generator for JavaScript** by Kazuhiko Arase (MIT License) draws the code a phone scans.
+  It is included, minified, as `src/vendor-qr.js`, with its notice at the top of the file.
+- The way foot contacts are timed follows Zeni and colleagues (2008) and Stenum and colleagues
+  (2021). The page's Filming guide links to both papers.
