@@ -55,6 +55,10 @@ jobs:
 
       - name: Build the app
         working-directory: desktop
+        # The Mac app is signed "ad hoc": no certificate and no secret is involved, so it is signed
+        # the same way in a pull request as on main, and the checks below see what will be published.
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
         run: npm run dist -- ${{ matrix.flag }}
 
       - name: Start the packaged app and have it test itself
@@ -95,7 +99,7 @@ jobs:
           ditto "/tmp/gt-dmg/Gait Tracker.app" "/tmp/gt-app/Gait Tracker.app"
           hdiutil detach /tmp/gt-dmg
           bin="/tmp/gt-app/Gait Tracker.app/Contents/MacOS/Gait Tracker"
-          codesign --verify --deep --strict "/tmp/gt-app/Gait Tracker.app"
+          codesign --verify --deep --strict --verbose=2 "/tmp/gt-app/Gait Tracker.app"
           echo "::notice title=Mac disk image::Holds an app for $(lipo -archs "$bin"), signed: $(codesign -dv "/tmp/gt-app/Gait Tracker.app" 2>&1 | grep -E 'Signature|flags' | tr '\n' ' '). Disk image size: $(( $(stat -f%z "$dmg") / 1048576 )) MB."
           node self-test.mjs "--app=$bin"
           # The same app holds an Intel program too. Try it through Rosetta where this machine has it.
