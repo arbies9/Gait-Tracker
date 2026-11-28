@@ -170,7 +170,8 @@ async function pageTest() {
   });
   await step('a walk is recorded and its footage is made', async () => {
     const box = document.querySelector('#keep-tracked'); if (box.checked) box.click();          // the copy with tracking has nothing to draw here
-    click('Start recording'); await sleep(4000); click('Stop and measure');
+    // Long enough to measure on any machine: a slow one analyses only a few frames a second.
+    click('Start recording'); await sleep(3000); await wait(() => G().cam.frames.length >= 25, 90000, 'enough frames to be recorded'); click('Stop and measure');
     const clip = await wait(() => { const c = G().state.capture && G().state.capture.clip; return c && c.state !== 'wait' ? c : null; }, 40000, 'the footage');
     if (clip.state !== 'ready' || !(clip.blob.size > 20000)) throw new Error('footage ' + clip.state + ', ' + (clip.blob ? clip.blob.size : 0) + ' bytes');
     return clip.savedAs + ', ' + clip.blob.type + ', ' + Math.round(clip.blob.size / 1024) + ' KB';
