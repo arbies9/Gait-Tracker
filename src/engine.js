@@ -9,6 +9,8 @@
  *  - Side view: heel strike and toe-off are the forward and backward extremes of each ankle
  *    relative to the pelvis (Zeni et al. 2008; applied to video keypoints by Stenum et al. 2021).
  *  - Front/back view: trunk lean, sway, pelvic tilt and stance width, all scaled to body size.
+ *  - Calibration: a measured distance between two marks on the floor gives real lengths and speed;
+ *    something upright in the picture gives the camera's lean, which is taken out of the angles.
  *
  * Pure functions, no DOM. Runs in the browser (global GaitEngine) and in Node (module.exports).
  */
@@ -19,7 +21,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '0.1.0';
+  const VERSION = '0.2.0';
 
   // MediaPipe pose landmark indices.
   const LM = {
@@ -40,6 +42,9 @@
   // Leg length (hip joint to ankle joint) as a fraction of standing height.
   // Thigh 0.245 H + shank 0.246 H (Drillis & Contini segment proportions, as tabulated by Winter).
   const LEG_TO_HEIGHT = 0.491;
+  // Calibration. A picture turned further than MAX_ROLL is a camera to set straight, not to correct.
+  // A leg that the floor marks put this far from what the height suggests points to a wrong scale.
+  const MAX_ROLL = 15, SCALE_TOLERANCE = 0.2, LEG_LIKELY = [0.45, 1.15];
 
   /* ------------------------------------------------------------------ small numeric helpers */
 
@@ -536,15 +541,79 @@
     return out;
   }
 
+  /* ------------------------------------------------------------------ calibration */
+
+  /**
+   * Work out a camera calibration from points marked in the picture.
+   * cal: { dist: { a: [x, y], b: [x, y], m } | null, up: { a: [x, y], b: [x, y] } | null }
+   *   dist: two marks on the floor on the line the patient walks along, m metres apart.
+   *   up: the two ends of something that stands upright (a door frame, a plumb line).
+   *   Positions are fractions of the picture: 0,0 is its top left corner and 1,1 its bottom right.
+   * Returns {
+   *   rollDeg:   how far the picture is turned clockwise (a true upright leans right by this), or null
+   *   mPerPx:    metres per picture pixel along the walking line, or null
+   *   slantDeg:  how far the line between the floor marks is from level, once the picture is levelled
+   *              (positive: its right end is lower). A level floor filmed square-on gives about 0.
+   *   spanPct:   how much of the picture's width the floor marks span
+   *   upPct:     how much of the picture's height the upright spans
+   *   acrossM:   how much floor the picture shows from side to side, at the walking line }
+   */
+  function calibrate(cal, width, height) {
+    const out = { rollDeg: null, mPerPx: null, slantDeg: null, spanPct: null, upPct: null, acrossM: null };
+    const pt = (p) => (Array.isArray(p) && isNum(p[0]) && isNum(p[1]) && width > 0 && height > 0 ? [p[0] * width, p[1] * height] : null);
+    const up = cal && cal.up, dist = cal && cal.dist;
+    const ua = up && pt(up.a), ub = up && pt(up.b);
+    if (ua && ub && Math.hypot(ua[0] - ub[0], ua[1] - ub[1]) > 1) {
+      const top = ua[1] <= ub[1] ? ua : ub, bottom = top === ua ? ub : ua;
+      out.rollDeg = round(Math.atan2(top[0] - bottom[0], bottom[1] - top[1]) * DEG, 2);
+      out.upPct = round(100 * Math.hypot(ua[0] - ub[0], ua[1] - ub[1]) / height, 0);
+    }
+    const da = dist && pt(dist.a), db = dist && pt(dist.b);
+    if (da && db && isNum(dist.m) && dist.m > 0) {
+      // Level the two marks the same way the joint positions will be levelled.
+      const a = (out.rollDeg || 0) / DEG, c = Math.cos(a), s = Math.sin(a), cx = width / 2, cy = height / 2;
+      const turn = (p) => { const dx = p[0] - cx, dy = p[1] - cy; return [cx + dx * c + dy * s, cy - dx * s + dy * c]; };
+      const p = turn(da), q = turn(db), left = p[0] <= q[0] ? p : q, right = left === p ? q : p;
+      const dx = right[0] - left[0];
+      if (dx > 1) {
+        out.mPerPx = dist.m / dx;
+        out.slantDeg = round(Math.atan2(right[1] - left[1], dx) * DEG, 2);
+        out.spanPct = round(100 * dx / width, 0);
+        out.acrossM = round(out.mPerPx * width, 2);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * How a phone is being held, from its orientation sensor (the beta and gamma angles of a
+   * deviceorientation event, in degrees) and the way its screen is turned (screen.orientation.angle).
+   * Returns { roll, pitch } in degrees:
+   *   roll:  how far the picture of the rear camera is turned clockwise (0 when the phone is level);
+   *   pitch: how far the rear camera points above the horizon (negative: it looks downward).
+   */
+  function tilt(beta, gamma, screenAngle) {
+    if (!isNum(beta) || !isNum(gamma)) return null;
+    const b = beta / DEG, g = gamma / DEG, a = (isNum(screenAngle) ? screenAngle : 0) / DEG;
+    // Which way is up, in the phone's own axes (x: to the right of the screen held upright,
+    // y: toward its top, z: out of the screen). Holds at every angle, including a phone standing
+    // upright, where the sensor's own gamma angle jumps about.
+    const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+    const upOnScreen = ux * Math.sin(a) + uy * Math.cos(a), rightOnScreen = ux * Math.cos(a) - uy * Math.sin(a);
+    return { roll: round(Math.atan2(rightOnScreen, upOnScreen) * DEG, 1), pitch: round(Math.asin(clamp(-uz, -1, 1)) * DEG, 1) };
+  }
+
   /* ------------------------------------------------------------------ main analysis */
 
   /**
    * Analyse one person's walk.
    * input: { times: number[], poses: (pose|null)[], width, height }
-   * opts:  { view: 'auto'|'side'|'front', heightCm: number|null }
+   * opts:  { view: 'auto'|'side'|'front', heightCm: number|null,
+   *          mPerPx: metres per picture pixel along the walking line (from calibrate), or null,
+   *          rollDeg: how far the picture is turned clockwise (from calibrate), or null }
    */
   function analyze(input, opts) {
-    opts = Object.assign({ view: 'auto', heightCm: null }, opts || {});
+    opts = Object.assign({ view: 'auto', heightCm: null, mPerPx: null, rollDeg: null }, opts || {});
     const times = input.times.slice();
     const poses = input.poses.map((p) => (p ? normPose(p) : null));
     const nSrc = times.length;
@@ -566,6 +635,32 @@
     }
     const { fs, n, X, Y, V, ok } = d;
     quality.fps = round(d.native, 1);
+
+    // Feet at the frame edge mean the pose model is guessing. Judged on the picture as it was
+    // filmed, before any levelling below.
+    let clippedPct = null;
+    if (input.width && input.height) {
+      let clipped = 0, tot = 0;
+      for (let i = 0; i < n; i++) {
+        if (!ok[i]) continue;
+        tot++;
+        const lowest = Math.max(Y[LM.lAnk][i], Y[LM.rAnk][i], Y[LM.lHeel][i], Y[LM.rHeel][i]);
+        const top = Math.min(Y[LM.lSh][i], Y[LM.rSh][i]);
+        if (lowest > input.height * 0.985 || top < input.height * 0.01) clipped++;
+      }
+      clippedPct = round(100 * clipped / Math.max(1, tot), 0);
+    }
+
+    // A camera that is not level turns the whole picture, and every angle measured against
+    // "upright" with it. Turning the joint positions back by the measured amount undoes that.
+    const roll = isNum(opts.rollDeg) && Math.abs(opts.rollDeg) <= MAX_ROLL ? opts.rollDeg : 0;
+    if (roll) {
+      const a = roll / DEG, c = Math.cos(a), s = Math.sin(a), cx = (input.width || 0) / 2, cy = (input.height || 0) / 2;
+      for (let j = 0; j < N_LM; j++) {
+        const xs = X[j], ys = Y[j];
+        for (let i = 0; i < n; i++) { const dx = xs[i] - cx, dy = ys[i] - cy; xs[i] = cx + dx * c + dy * s; ys[i] = cy - dx * s + dy * c; }
+      }
+    }
     const T = (i) => d.t0 + i / fs; // sample index -> seconds
     const each = (fn) => { const o = new Float64Array(n).fill(NaN); for (let i = 0; i < n; i++) if (ok[i]) o[i] = fn(i); return o; };
 
@@ -603,18 +698,9 @@
     const visOf = (idx) => { const a = []; for (let i = 0; i < n; i++) if (ok[i]) a.push((V[idx[0]][i] + V[idx[1]][i]) / 2); return mean(a); };
     quality.legVisibility = { L: round(visOf([LM.lKnee, LM.lAnk]), 2), R: round(visOf([LM.rKnee, LM.rAnk]), 2) };
 
-    // Feet at the frame edge mean the pose model is guessing.
-    if (input.width && input.height) {
-      let clipped = 0, tot = 0;
-      for (let i = 0; i < n; i++) {
-        if (!ok[i]) continue;
-        tot++;
-        const lowest = Math.max(Y[LM.lAnk][i], Y[LM.rAnk][i], Y[LM.lHeel][i], Y[LM.rHeel][i]);
-        const top = Math.min(Y[LM.lSh][i], Y[LM.rSh][i]);
-        if (lowest > input.height * 0.985 || top < input.height * 0.01) clipped++;
-      }
-      quality.clippedPct = round(100 * clipped / Math.max(1, tot), 0);
-      if (quality.clippedPct > 15) flag('warn', 'clipped', 'The feet or shoulders leave the frame in part of the video. Step back or zoom out so the whole body stays visible.');
+    if (clippedPct !== null) {
+      quality.clippedPct = clippedPct;
+      if (clippedPct > 15) flag('warn', 'clipped', 'The feet or shoulders leave the frame in part of the video. Step back or zoom out so the whole body stays visible.');
     }
     if (S / LEG_TO_HEIGHT < 0.22 * (input.height || 720)) flag('warn', 'small', 'The person is small in the frame. Move closer or zoom in so they fill at least a third of the picture height.');
     if (quality.poseFoundPct < 60) flag('bad', 'lost', 'The person was lost in ' + Math.round(100 - quality.poseFoundPct) + '% of the frames.');
@@ -627,8 +713,15 @@
     const result = {
       ok: true, version: VERSION, view, viewRatio: round(viewR, 2), sideways: round(sideways, 2), duration: round(duration, 2), fs,
       legPx: round(S, 1), quality, t0: d.t0,
+      // Where real lengths come from ('marks': a calibrated distance on the floor; 'height': the
+      // patient's height and average body proportions; null: none, so lengths stay in leg lengths),
+      // and how far the picture was turned to level it.
+      scale: { source: null, legM: null, legByMarks: null, legByHeight: null, disagreePct: null },
+      level: { rollDeg: round(roll, 2), corrected: roll !== 0 },
       timing: null, lengths: null, angles: null, balance: null, footfalls: null, traces: {},
     };
+    const legByHeight = isNum(opts.heightCm) && opts.heightCm > 50 ? (opts.heightCm / 100) * LEG_TO_HEIGHT : null;
+    result.scale.legByHeight = legByHeight ? round(legByHeight, 3) : null;
 
     if (view === 'side') analyzeSide(); else analyzeFront();
     return result;
@@ -789,12 +882,29 @@
       const fixedCamera = isNum(byTravel) && isNum(bySteps) && byTravel > 0.7 * bySteps && byTravel < 1.5 * bySteps;
       const speed = fixedCamera ? byTravel : bySteps;
       if (!fixedCamera && isNum(bySteps)) flag('info', 'moving_camera', 'The camera seems to follow the walker, so walking speed is estimated from step length and is less exact.');
-      const legM = isNum(opts.heightCm) && opts.heightCm > 50 ? (opts.heightCm / 100) * LEG_TO_HEIGHT : null;
+      // Real lengths. With a calibrated distance on the floor, a pixel along the walking line is a
+      // known length, so the leg (the yardstick everything above is counted in) has a length in
+      // metres too. Without one, the leg is taken as an average share of the patient's height.
+      const legByMarks = isNum(opts.mPerPx) && opts.mPerPx > 0 ? S * opts.mPerPx : null;
+      const legM = legByMarks || legByHeight;
+      Object.assign(result.scale, { source: legByMarks ? 'marks' : legByHeight ? 'height' : null, legM: legM ? round(legM, 3) : null, legByMarks: legByMarks ? round(legByMarks, 3) : null });
+      if (legByMarks) {
+        const cm = (v) => Math.round(100 * v) + ' cm';
+        const check = ' Check that the marks lie on the line the patient walks along, that the distance between them is entered correctly, and that the camera has not been moved or zoomed since it was calibrated.';
+        if (legByHeight) {
+          const off = legByMarks / legByHeight - 1;
+          result.scale.disagreePct = round(100 * off, 0);
+          if (Math.abs(off) > SCALE_TOLERANCE) flag('warn', 'scale', 'By the floor marks the patient’s leg measures about ' + cm(legByMarks) + ' from hip to ankle, but the height entered suggests about ' + cm(legByHeight) + '. Lengths and speed may be off by that much.' + check + ' Check the height too.');
+        } else if (legByMarks < LEG_LIKELY[0] || legByMarks > LEG_LIKELY[1]) {
+          flag('warn', 'scale', 'By the floor marks the patient’s leg measures about ' + cm(legByMarks) + ' from hip to ankle, which is not a likely leg length. Lengths and speed may be wrong.' + check);
+        }
+      }
       result.lengths = {
         stepLength: { L: round(sl.L, 3), R: round(sl.R, 3) },                 // ankle to ankle at foot contact, in leg lengths
         strideLength: round(speed * meanStride, 3),
         speed: round(speed, 3),                                               // leg lengths per second
         speedMethod: fixedCamera ? 'travel' : 'steps',
+        scale: result.scale.source,
         stepLengthM: legM ? { L: round(sl.L * legM, 2), R: round(sl.R * legM, 2) } : null,
         strideLengthM: legM ? round(speed * meanStride * legM, 2) : null,
         speedMps: legM ? round(speed * legM, 2) : null,
@@ -892,6 +1002,9 @@
         const sm = lowpass(Float64Array.from(vals), fs, 2);
         return percentile(Array.from(sm), 0.95) - percentile(Array.from(sm), 0.05);
       };
+      // The walker comes toward the camera, so no single distance on the floor fits the whole walk:
+      // widths are scaled from the patient's height.
+      Object.assign(result.scale, { source: legByHeight ? 'height' : null, legM: legByHeight ? round(legByHeight, 3) : null });
       result.balance = {
         facing: u > 0 ? 'toward' : 'away',
         trunkLeanMean: round(leanMean, 1),                 // + = toward the walker's left
@@ -900,7 +1013,7 @@
         pelvicTiltMean: round(mean(pelV), 1),              // + = left hip lower
         shoulderTiltRange: round(swing(shoulders, shV), 1),
         stanceWidth: round(median(pick(width)), 3),        // in leg lengths
-        stanceWidthCm: isNum(opts.heightCm) && opts.heightCm > 50 ? round(median(pick(width)) * opts.heightCm * LEG_TO_HEIGHT, 1) : null,
+        stanceWidthCm: legByHeight ? round(median(pick(width)) * legByHeight * 100, 1) : null,
         cadence: period ? round(120 / period, 1) : null,
         perStride: !!period,
         seconds: round(used, 1),
@@ -922,5 +1035,5 @@
     return round(200 * (a - b) / (a + b), 1);
   }
 
-  return { VERSION, LM, LEG_TO_HEIGHT, analyze, buildTracks, distinctPoses, normPose, asymmetry, _internal: { lowpass, findPeaks, dominantPeriod, prepare, fixLegSwaps, screenFrames, cyclicRange, percentile, median, mean, sd } };
+  return { VERSION, LM, LEG_TO_HEIGHT, MAX_ROLL, analyze, calibrate, tilt, buildTracks, distinctPoses, normPose, asymmetry, _internal: { lowpass, findPeaks, dominantPeriod, prepare, fixLegSwaps, screenFrames, cyclicRange, percentile, median, mean, sd } };
 });

@@ -408,7 +408,9 @@ const EXAMPLES = {
 };
 function simulateCapture(simOpts) {
   const sim = Synth.simulate(simOpts);
-  return { frames: sim.frames, people: null, person: 0, W: sim.width, H: sim.height, duration: sim.frames[sim.frames.length - 1].t, simulated: true };
+  // The simulated room has two floor marks a known distance apart and something upright, so an example shows a calibrated reading.
+  const cal = { at: null, aspect: sim.width / sim.height, dist: sim.scene.dist ? Object.assign({ value: sim.scene.dist.m, unit: 'm' }, sim.scene.dist) : null, up: sim.scene.up };
+  return { frames: sim.frames, people: null, person: 0, W: sim.width, H: sim.height, duration: sim.frames[sim.frames.length - 1].t, simulated: true, cal };
 }
 
 /* ------------------------------------------------------------------ from engine output to saved numbers */
@@ -450,7 +452,7 @@ const legDifference = (key) => (session) => { const L = limbs(session.side), m =
    calc: worked out from the saved numbers. signed: zero means the two legs are equal. */
 const METRICS = [
   { key: 'cadence', label: 'Cadence', unit: 'steps/min', d: 0 },
-  { key: 'speedMps', label: 'Walking speed (needs height)', unit: 'm/s', d: 2 },
+  { key: 'speedMps', label: 'Walking speed (needs calibration or height)', unit: 'm/s', d: 2, needs: 'scale' },
   { key: 'speed', label: 'Walking speed, relative to leg length', unit: 'leg lengths/s', d: 2 },
   { key: 'stepTime', label: 'Step time', unit: 's', d: 2, sided: true },
   { key: 'stancePct', label: 'Time on the ground, share of stride', unit: '%', d: 0, sided: true },
@@ -463,8 +465,8 @@ const METRICS = [
   { key: 'hipRange', label: 'Hip range', unit: '°', d: 0, sided: true },
   { key: 'dsPct', label: 'Double support, share of stride', unit: '%', d: 0 },
   { key: 'strideCv', label: 'Stride time variability', unit: '%', d: 1 },
-  { key: 'leanFwd', label: 'Trunk forward lean', unit: '°', d: 1 },
-  { key: 'leanSide', label: 'Trunk lean to the side (front view)', unit: '°', d: 1, lean: true },
+  { key: 'leanFwd', label: 'Trunk forward lean', unit: '°', d: 1, needs: 'level' },
+  { key: 'leanSide', label: 'Trunk lean to the side (front view)', unit: '°', d: 1, lean: true, needs: 'level' },
   { key: 'swayRange', label: 'Trunk sway range (front view)', unit: '°', d: 1 },
   { key: 'pelvicRange', label: 'Pelvic tilt range (front view)', unit: '°', d: 1 },
   { key: 'stanceWidth', label: 'Stance width, relative to leg length (front view)', unit: 'leg lengths', d: 2 },

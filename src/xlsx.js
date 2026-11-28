@@ -56,7 +56,8 @@ const Xlsx = (() => {
 
   /* ---------------------------------------------------------------- a workbook */
   /**
-   * workbook({ title, creator }) -> { sheet(name, opt), build() }
+   * workbook({ title, creator, footer }) -> { sheet(name, opt), build() }
+   *   footer: printed at the foot of every page of every sheet that does not give its own (opt.footer)
    * A style is a plain object: { font, sz, b, i, color, fill, top, bottom, left, right, fmt, h, v, wrap, indent }.
    * Colours are six hex digits. A border is a colour, or { c: colour, w: 'thin' | 'medium' | 'thick' }.
    */
@@ -186,7 +187,7 @@ const Xlsx = (() => {
             + (sh.merges.length ? '<mergeCells count="' + sh.merges.length + '">' + sh.merges.map((m) => '<mergeCell ref="' + m + '"/>').join('') + '</mergeCells>' : '')
             + '<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>'
             + (o.fit ? '<pageSetup orientation="' + (o.landscape ? 'landscape' : 'portrait') + '" fitToHeight="0"/>' : o.scale ? '<pageSetup scale="' + o.scale + '" orientation="' + (o.landscape ? 'landscape' : 'portrait') + '"/>' : '')
-            + (o.footer ? '<headerFooter><oddFooter>' + esc(o.footer) + '</oddFooter></headerFooter>' : '')
+            + (o.footer || (props && props.footer) ? '<headerFooter><oddFooter>' + esc(o.footer || props.footer) + '</oddFooter></headerFooter>' : '')
             + (sh.breaks.length ? '<rowBreaks count="' + sh.breaks.length + '" manualBreakCount="' + sh.breaks.length + '">' + sh.breaks.sort((a, b) => a - b).map((r) => '<brk id="' + r + '" max="16383" man="1"/>').join('') + '</rowBreaks>' : '')
             + (rels ? '<drawing r:id="rId1"/>' : '') + '</worksheet>',
         };

@@ -8,7 +8,7 @@ const parts = {
   '/*__CSS__*/': read('./src/styles.css'),
   '/*__ENGINE__*/': safe(read('./src/engine.js')),
   '/*__SYNTH__*/': safe(read('./src/synth.js')),
-  '/*__APP__*/': safe([read('./src/vendor-qr.js'), read('./src/app-a.js'), read('./src/app-b.js'), read('./src/link.js'), read('./src/progress.js'), read('./src/xlsx.js'), read('./src/export.js'), read('./src/app-c.js')].join('\n')),
+  '/*__APP__*/': safe([read('./src/vendor-qr.js'), read('./src/app-a.js'), read('./src/app-b.js'), read('./src/link.js'), read('./src/progress.js'), read('./src/xlsx.js'), read('./src/export.js'), read('./src/calib.js'), read('./src/app-c.js')].join('\n')),
 };
 for (const [mark, text] of Object.entries(parts)) {
   if (!html.includes(mark)) throw new Error('missing placeholder ' + mark);

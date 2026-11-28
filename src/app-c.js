@@ -39,11 +39,14 @@ function newCam(kind) {
   // W, H: the picture's size right now. refW, refH: the size a recording's joint positions are kept in.
   return { kind, mode: 'starting', stream: null, ready: false, recording: false, frames: [], t0: null, lastT: -Infinity, recAt: 0, W: 0, H: 0, refW: 0, refH: 0,
     deviceId: '', label: '', clock: {}, link: null, pair: null, up: false, net: null, longs: [], fullLong: 0, own: null, shot: null,
+    // cal: this camera position's calibration. level: how a phone says it is held, and levels: its readings during a walk.
+    cal: null, calRestored: false, calMoved: false, calLooked: false, farCount: 0, level: null, levelNone: false, levels: [], levelAtStart: null,
     stat: { ticks: [], shown: [], body: [], live: null, liveAt: 0, liveCost: 0, paintAt: 0 } };
 }
 
 function renderStage() {
-  const busy = !!S.job, kind = S.source && S.source.kind;
+  if (calEdit && !calTarget()) closeCalibration();         // what was being calibrated has gone
+  const busy = !!S.job, kind = S.source && S.source.kind, marking = !!calEdit;
   const pairing = !!cam && cam.mode === 'pair', live = !!cam && cam.mode === 'live';
   ui.stage.hidden = pairing;
   ui.pair.hidden = !pairing;
@@ -58,17 +61,24 @@ function renderStage() {
     el('span', { class: 'key', style: '--c:var(--i)' }, el('i'), L.B + ' leg' + (L.sided ? ' (' + (L.b === 'L' ? 'left' : 'right') + ')' : ''))];
   if (!live) keys.push(el('span', { class: 'key' }, 'A bar under a foot means it was measured as on the ground'));
   ui.keyline.replaceChildren(...keys);
-  ui.keyline.hidden = !S.capture && !live;
+  ui.keyline.hidden = (!S.capture && !live) || marking;
 
   const b = (text, cls, fn, extra) => el('button', Object.assign({ class: 'btn ' + (cls || ''), type: 'button', text, on: { click: fn } }, extra || {}));
   const seeResults = () => b('See the results', 'only-narrow', () => ui.results.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   const acts = [];
-  if (busy) acts.push(b('Stop', '', () => S.job && S.job.cancel()));
+  // Calibrating is the first thing to do with a camera that has just been set up, so until it is done it is the main button.
+  const canMark = !marking && !!calTarget(), calibrate = (main) => b(calNow() ? 'Calibrate again' : 'Calibrate', main ? 'primary' : '', () => openCalibration(), { id: 'calibrate' });
+  if (marking) { /* the calibration panel has its own buttons */ }
+  else if (busy) acts.push(b('Stop', '', () => S.job && S.job.cancel()));
   else if (live) {
-    acts.push(cam.recording ? b('Stop and measure', 'primary', () => finishCamera()) : b('Start recording', 'primary', () => startRecording(), { disabled: !cam.ready }));
+    const due = canMark && (!cam.cal || cam.calMoved);
+    if (due) acts.push(calibrate(true));
+    acts.push(cam.recording ? b('Stop and measure', 'primary', () => finishCamera()) : b('Start recording', due ? '' : 'primary', () => startRecording(), { disabled: !cam.ready }));
+    if (canMark && !due) acts.push(calibrate(false));
     acts.push(b('Close camera', '', () => closeCamera()));
   } else if (cam && cam.mode === 'review') {
     acts.push(b('Record another walk', 'primary', () => recordAgain()));
+    if (canMark) acts.push(calibrate(false));
     acts.push(b('Close camera', '', () => closeCamera()));
     if (S.result) acts.push(seeResults());
   } else if (cam) {
@@ -77,6 +87,7 @@ function renderStage() {
     acts.push(b(S.source ? 'Choose another video' : 'Choose or record video', 'primary', () => ui.file.click()));
     acts.push(b('Live camera', '', () => openCamera()));
     acts.push(b('Phone as camera', '', () => openPhone()));
+    if (canMark) acts.push(calibrate(false));
     if (canBurn()) acts.push(b(trackedNow() ? 'Save the copy with tracking again' : 'Save a copy with tracking', '', () => saveTracked()));
     if (S.result) acts.push(seeResults());
     acts.push(el('span', { style: 'flex-basis:100%;height:0' }));
@@ -84,15 +95,21 @@ function renderStage() {
     acts.push(b('Front-view example', 'quiet small', () => runExample('front')));
   }
   ui.actions.replaceChildren(...acts);
+  ui.actions.hidden = marking;
+  // With the calibration panel open the column is taller than usual: it scrolls with the page, so its foot can always be reached.
+  ui.left.classList.toggle('marking', marking);
   renderCamRow();
   renderLive();
   renderFootage();
+  renderCalLine();
+  renderCalPanel();
+  renderMarks();
 
   // More than one person: say who is being measured and offer the next one.
   const cap = S.capture;
   ui.people.replaceChildren();
   ui.people.hidden = true;
-  if (cap && !busy) {
+  if (cap && !busy && !marking) {
     const coarse = cap.people && cap.people.length > 1;
     const others = !coarse && cap.tracks ? cap.tracks.filter((t) => t.duration >= 1.5).length : 0;
     const n = coarse ? cap.people.length : others;
@@ -108,6 +125,7 @@ function renderStage() {
 /* ------------------------------------------------------------------ running an analysis */
 function resetSession(source) {
   if (S.job) S.job.cancel();
+  closeCalibration();
   Replay.reset();
   S.source = source; S.capture = null; S.result = null; S.savedId = null;
 }
@@ -119,7 +137,8 @@ function compute() {
   if (!tr) S.result = { ok: false, error: 'no_person', message: 'No person could be tracked in this video.', quality: { flags: [] } };
   else {
     const one = seriesFor(cap.frames, tr);
-    S.result = E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, { view: S.form.camera, heightCm: parseFloat(S.form.heightCm) || null });
+    S.result = E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap));
+    calFlags(S.result, cap);
     if (S.result.ok && cap.softPct > 15) S.result.quality.flags.push({ level: 'warn', code: 'soft', text: 'For ' + cap.softPct + '% of this walk the wireless picture was less sharp than the phone’s camera, which makes the joint positions less exact. Give the link a few seconds to settle before recording, and keep the phone near the Wi-Fi router.' });
   }
   S.savedId = null;
@@ -148,11 +167,14 @@ async function runTracking(o) {
     if (S.job !== job) return false;          // something else has taken over the stage meanwhile
     S.job = null; setProgress(null);
     if (!cap) { say('Stopped.'); renderStage(); return false; }
+    // The same picture read again (the footage of a live walk, or another person in the same video) keeps its calibration.
+    const before = S.capture && S.capture.cal;
+    if (before && sameShape(before.aspect || S.capture.W / S.capture.H, cap.W, cap.H)) cap.cal = before;
     if (keep && S.result && S.result.ok && (S.result.timing || S.result.balance)) {
       // A second reading never takes the place of a first one that measured the walk unless it measured it too.
       cap.tracks = E.buildTracks(cap.frames);
       const tr = cap.tracks[0], one = tr ? seriesFor(cap.frames, tr) : null;
-      const again = one ? E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, { view: S.form.camera, heightCm: parseFloat(S.form.heightCm) || null }) : null;
+      const again = one ? E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap)) : null;
       if (!(again && again.ok && (again.timing || again.balance))) { say('The footage could not be measured.'); renderStage(); return false; }
     }
     // A second reading of a walk: if the first was saved meanwhile, this one takes its place.
@@ -244,7 +266,7 @@ async function listCameras() {
   return camList;
 }
 function renderCamRow() {
-  const show = !!cam && cam.mode !== 'review' && !S.job;
+  const show = !!cam && cam.mode !== 'review' && !S.job && !calEdit;
   ui.camrow.hidden = !show;
   if (!show) return;
   const opts = camList.length ? camList.map((c) => ({ value: c.id, text: c.label })) : [{ value: '__local', text: 'A camera connected to this computer' }];
@@ -262,7 +284,7 @@ function renderCamRow() {
   ui.keep2.disabled = !keepFootage();
 }
 function readyText(me) {
-  const next = ' Frame the whole walkway, then press Start recording.';
+  const next = me.cal && !me.calMoved ? ' Frame the whole walkway, then press Start recording.' : ' Frame the whole walkway, calibrate, then press Start recording.';
   if (me.kind === 'phone') return 'Phone connected' + (me.net && me.net.route === 'internet' ? ', over the internet' : '') + '.' + next;
   return (me.label ? 'Camera ready: ' + me.label + '.' : 'Camera ready.') + next;
 }
@@ -380,6 +402,9 @@ function openPhone(renew) {
       },
       stats: (x) => { if (cam === me) me.net = x; },
       recording: (m) => { if (cam === me && me.shot && me.shot.id === m.id) me.shot.phone = m.ok ? 'on' : 'off'; },
+      level: (m) => { if (cam === me) phoneLevel(me, m); },
+      // The phone switched to its other camera: a different lens in a different place.
+      lens: () => { if (cam === me && me.cal) { dropCal(me); if (me.mode === 'live') { say('The phone switched cameras, so the calibration was cleared. Calibrate again.'); renderStage(); } } },
       progress: (id, f) => { if (pendingClip && pendingClip.id === id) pendingClip.progress(f); },
       clip: (c) => { if (pendingClip && pendingClip.id === c.id) pendingClip.done(c.blob); },
     }, renew === true);
@@ -430,6 +455,12 @@ async function attach(me) {
   }
   me.W = v.videoWidth; me.H = v.videoHeight;
   if (!(me.recording && me.refW && Math.abs((me.refW / me.refH) / (me.W / me.H) - 1) < 0.06)) { me.refW = me.W; me.refH = me.H; }
+  if (!me.calLooked) {
+    // A calibration made in the last twelve hours for this camera is picked up again, to be checked against the picture.
+    me.calLooked = true;
+    const kept = calShelf.get(camKey(me));
+    if (kept && sameShape(kept.aspect, me.W, me.H)) { me.cal = kept; me.calRestored = true; }
+  } else if (me.cal && !sameShape(me.cal.aspect, me.W, me.H)) dropCal(me);
   me.mode = 'live';
   shapeStage(me.W, me.H);
   renderStage();
@@ -486,7 +517,7 @@ function buildLive() {
 }
 function renderLive() {
   const me = cam, on = !!me && me.mode === 'live' && me.ready;
-  ui.live.hidden = !on;
+  ui.live.hidden = !on || !!calEdit;
   ui.rec.hidden = !(on && me.recording);
   if (!on) return;
   const st = me.stat, n = st.ticks.length, k = st.shown.length;
@@ -530,8 +561,9 @@ function runLive(me) {
       const sameShape = me.W > 0 && Math.abs((W / H) / (me.W / me.H) - 1) < 0.06;
       me.W = W; me.H = H; shapeStage(W, H);
       if (!sameShape) {
-        // The picture changed shape (a phone was turned). A recording cannot span that.
+        // The picture changed shape (a phone was turned). A recording cannot span that, and the calibration no longer fits.
         me.refW = W; me.refH = H;
+        if (me.cal) { dropCal(me); say('The picture changed shape, so the calibration was cleared. Calibrate again.'); renderStage(); }
         if (me.recording) { me.frames = []; me.longs = []; me.t0 = null; me.recAt = performance.now(); st.live = null; dropFootage(me); startFootage(me); say('The picture changed shape, so the recording started again.'); }
       }
       // Same shape but a different size: a wireless link sharpens and softens the picture as it
@@ -563,6 +595,7 @@ function startRecording() {
   me.frames = []; me.longs = []; me.t0 = null; me.recording = true; me.recAt = performance.now();
   me.refW = me.W; me.refH = me.H;
   me.stat.live = null; me.stat.liveAt = 0;
+  me.levels = []; me.levelAtStart = me.level ? [me.level.roll, me.level.pitch] : null;
   startFootage(me);
   say('Recording. Have the patient walk, then press Stop and measure.');
   renderStage();
@@ -633,7 +666,7 @@ function saveClip(clip) {
 }
 function renderFootage() {
   const box = ui.footage, clip = S.capture && S.capture.clip;
-  const show = !!clip && !S.job && !!cam && cam.mode === 'review';
+  const show = !!clip && !S.job && !!cam && cam.mode === 'review' && !calEdit;
   box.hidden = !show;
   if (!show) return;
   const b = (text, cls, fn) => el('button', { class: 'btn small ' + cls, type: 'button', text, on: { click: fn } });
@@ -699,7 +732,7 @@ function updateSaved() {
 /* ------------------------------------------------------------------ the second video: the footage with the tracking drawn on */
 const canBurn = () => !!(S.capture && S.capture.tracks && S.capture.tracks.length && S.source && S.source.kind === 'video' && typeof MediaRecorder !== 'undefined');
 /* What the drawing depends on. If any of it changes, a copy made earlier no longer matches the screen. */
-const burnKey = () => S.form.side + '|' + S.form.camera + '|' + ((S.capture && S.capture.pick) || 0);
+const burnKey = () => S.form.side + '|' + S.form.camera + '|' + ((S.capture && S.capture.pick) || 0) + '|' + calSig(S.capture && S.capture.cal);
 const trackedNow = () => { const t = S.capture && S.capture.tracked; return t && t.key === burnKey() ? t : null; };
 /** Make the copy from the video on the stage and save it beside the footage. Resolves to whether it was made. */
 async function saveTracked() {
@@ -746,7 +779,7 @@ function finishCamera() {
   const clip = finishFootage(me);
   // How much of the walk arrived softer than the camera's own picture (a wireless link does that while it settles or struggles).
   const full = me.longs.reduce((a, b) => Math.max(a, b), me.fullLong || 0), soft = me.longs.filter((x) => x < 0.7 * full).length;
-  S.capture = { frames, people: null, person: 0, W: me.refW, H: me.refH, duration: frames[frames.length - 1].t, softPct: Math.round(100 * soft / Math.max(1, me.longs.length)), clip };
+  S.capture = { frames, people: null, person: 0, W: me.refW, H: me.refH, duration: frames[frames.length - 1].t, softPct: Math.round(100 * soft / Math.max(1, me.longs.length)), clip, cal: calSnapshot(me) };
   S.source = { kind: 'camera', name: me.kind === 'phone' ? 'Phone camera' : 'Live camera' };
   say('Walk measured from the live picture.');
   compute();
@@ -771,6 +804,7 @@ function recordAgain() {
 function closeCamera(quiet) {
   if (!cam) return;
   const me = cam;
+  closeCalibration();
   cam = null; liveRun++;
   stayAwake(false);
   if (me.recording) dropFootage(me);
@@ -804,7 +838,17 @@ function checkSection(r, L) {
     el('div', { class: 'meters' },
       meter('Body found in the frames', q.poseFoundPct),
       q.legVisibility ? meter(L.A + ' leg in clear view', 100 * q.legVisibility[L.a]) : null,
-      q.legVisibility ? meter(L.B + ' leg in clear view', 100 * q.legVisibility[L.b]) : null));
+      q.legVisibility ? meter(L.B + ' leg in clear view', 100 * q.legVisibility[L.b]) : null),
+    calBlock(r));
+}
+/** How the camera was calibrated for this walk, in the same shape as the tracking verdict above it. */
+function calBlock(r) {
+  const c = calSummary(r, S.capture);
+  return [
+    el('h3', { class: 'sub', text: 'Calibration' }),
+    el('div', { class: 'verdict' }, el('span', { class: 'badge ' + (c.tone === 'good' ? '' : 'warn'), 'aria-hidden': 'true', text: c.tone === 'good' ? '✓' : '!' }), el('div', {}, el('strong', { text: c.title }), el('span', { class: 'note', text: c.sub }))),
+    el('ul', { class: 'flags' }, c.lines.map((t) => el('li', { text: t }))),
+  ];
 }
 
 function sideSections(r, L) {
@@ -829,7 +873,7 @@ function sideSections(r, L) {
       el('h2', { text: 'Walking pattern' }),
       el('div', { class: 'tiles' },
         tile('Cadence', fix(t.cadence, 0), 'steps/min'),
-        tile('Walking speed', fix(hasM ? l.speedMps : l.speed, 2), hasM ? 'm/s' : 'leg lengths/s', hasM ? 'approximate, scaled from height' : 'add height above for metres per second'),
+        tile('Walking speed', fix(hasM ? l.speedMps : l.speed, 2), hasM ? 'm/s' : 'leg lengths/s', hasM ? (l.scale === 'marks' ? 'by the calibrated floor marks' : 'approximate, scaled from height') : 'calibrate, or add height, for metres per second'),
         tile('Double support', fix(t.doubleSupportPct, 0), '% of stride', 'both feet on the ground'),
         tile('Stride time variability', isNum(t.strideTimeCv) ? fix(t.strideTimeCv, 1) : '–', isNum(t.strideTimeCv) ? '%' : '', isNum(t.strideTimeCv) ? 'spread from stride to stride' : 'needs at least 4 strides'),
         tile(a.trunkLeanForward < -0.5 ? 'Trunk backward lean' : 'Trunk forward lean', fix(Math.abs(a.trunkLeanForward), 0), '°', 'average, from upright'),
@@ -868,7 +912,8 @@ function methodNote() {
     el('summary', { text: 'How these numbers are made, and how far to trust them' }),
     el('p', { text: 'A body-tracking model marks the joints in every frame. From the side, a foot is counted as landing when its ankle is furthest ahead of the pelvis and as lifting off when it is furthest behind. Everything else is built from those moments and from the joint positions.' }),
     el('p', { text: 'In published tests of this approach on adults without amputation, timing was on average within about 0.02 seconds of a motion-capture laboratory and hip and knee angles within about 4 to 6 degrees. This tool has not been tested against a laboratory, and not on prosthetic limbs, where tracking models can lose the ankle. Treat differences smaller than about 0.03 seconds or 5 degrees as noise.' }),
-    el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit. This is not a medical device and does not replace a clinical gait assessment.' }));
+    el('p', { text: 'Calibration sets the scale of the picture and its level. It does not make the tracking itself more exact: a skeleton that sits wrongly on the patient gives wrong numbers however carefully the camera is calibrated.' }),
+    el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical gait assessment.' }));
 }
 
 function renderResults() {
@@ -907,7 +952,7 @@ function renderSaveBar() {
     el('button', { class: 'btn primary', type: 'button', text: 'Save this session', disabled: !(has && measured), on: { click: saveSession } }),
     excel || '',
     el('span', { class: 'msg', text: !measured ? 'There is nothing measured to save yet.' : !has ? 'Add a patient code under Session details to save.'
-      : S.capture && S.capture.replaces && S.data.sessions.some((x) => x.id === S.capture.replaces) ? 'Saves this reading in place of the live reading already saved for this walk.'
+      : S.capture && S.capture.replaces && S.data.sessions.some((x) => x.id === S.capture.replaces) ? 'Saves this reading in place of the one already saved for this walk.'
       : 'Adds these numbers to the history for ' + S.form.patient.trim() + '.' }));
 }
 
@@ -947,13 +992,13 @@ function footageOf(source) {
   if (clip) return clip.savedAs || '';
   return S.source && S.source.kind === 'video' ? S.source.name || '' : '';
 }
-function sessionFrom(r, form, source) {
+function sessionFrom(r, form, source, cap) {
   const curves = {};
   if (r.angles) for (const j of ['knee', 'hip']) for (const s of ['L', 'R']) if (r.angles[j][s]) curves[j + s] = r.angles[j][s].mean.map((v) => Math.round(v));
   return {
     id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), savedAt: new Date().toISOString(),
     patient: form.patient.trim(), date: form.date || todayISO(), side: form.side, view: r.view, source, note: form.note.trim(),
-    heightCm: parseFloat(form.heightCm) || null, m: summarize(r), video: footageOf(source),
+    heightCm: parseFloat(form.heightCm) || null, m: summarize(r), video: footageOf(source), cal: calSaved(r, cap || S.capture),
     q: { level: verdict(r), flags: r.quality.flags.map((f) => f.code), found: r.quality.poseFoundPct, strides: r.quality.strides || null },
     curves, v: E.VERSION,
   };
@@ -978,10 +1023,10 @@ function addExampleHistory() {
   steps.forEach((st, i) => {
     const cap = simulateCapture(Object.assign({ view: 'side', passes: 4, stridesPerPass: 5, fps: 30, noisePx: 1.2, seed: 21 + i }, st.g));
     const tr = E.buildTracks(cap.frames)[0];
-    const r = E.analyze({ times: tr.times, poses: tr.poses, width: cap.W, height: cap.H }, { heightCm: 175 });
+    const r = E.analyze({ times: tr.times, poses: tr.poses, width: cap.W, height: cap.H }, Object.assign({ heightCm: 175 }, calOpts(cap)));
     const d = new Date(Date.now() - st.weeks * 7 * 86400000);
     const date = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-    const s = sessionFrom(r, { patient: 'EXAMPLE', date, side: 'left', note: st.note, heightCm: '175' }, 'example');
+    const s = sessionFrom(r, { patient: 'EXAMPLE', date, side: 'left', note: st.note, heightCm: '175' }, 'example', cap);
     s.id += i;
     S.data.sessions.push(s);
   });
@@ -991,8 +1036,8 @@ function addExampleHistory() {
 const CSV_KEYS = ['cadence', 'speedMps', 'speed', 'strideTime', 'strideCv', 'dsPct', 'stepTimeL', 'stepTimeR', 'stanceTimeL', 'stanceTimeR', 'swingTimeL', 'swingTimeR', 'stancePctL', 'stancePctR', 'stepLenL', 'stepLenR', 'stepLenML', 'stepLenMR', 'kneeRangeL', 'kneeRangeR', 'kneePeakL', 'kneePeakR', 'hipRangeL', 'hipRangeR', 'leanFwd', 'leanSide', 'swayRange', 'pelvicRange', 'shoulderRange', 'stanceWidth', 'stanceWidthCm'];
 function toCsv(list) {
   const q = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['patient', 'date', 'camera_view', 'prosthetic_side', 'height_cm', 'tracking', 'note', 'footage_file'].concat(CSV_KEYS);
-  const rows = list.map((s) => [s.patient, s.date, s.view, s.side, s.heightCm, s.q && s.q.level, s.note, s.video].concat(CSV_KEYS.map((k) => (s.m || {})[k])).map(q).join(','));
+  const head = ['patient', 'date', 'camera_view', 'prosthetic_side', 'height_cm', 'tracking', 'note', 'footage_file', 'calibrated_distance_m', 'level_checked', 'picture_off_level_deg', 'lengths_scaled_from'].concat(CSV_KEYS);
+  const rows = list.map((s) => { const c = s.cal || {}; return [s.patient, s.date, s.view, s.side, s.heightCm, s.q && s.q.level, s.note, s.video, c.dist, c.level ? 'yes' : 'no', c.roll, scaleOf(s)].concat(CSV_KEYS.map((k) => (s.m || {})[k])).map(q).join(','); });
   return [head.join(',')].concat(rows).join('\n');
 }
 function download(name, data, type) {
@@ -1069,7 +1114,7 @@ function renderHistory() {
     });
     return btn;
   };
-  const head = ['Date', 'View', 'Cadence', 'Speed', 'Step time, ' + L.A.toLowerCase() + ' / ' + L.B.toLowerCase(), 'Tracking', 'Note', 'Footage file', ''];
+  const head = ['Date', 'View', 'Cadence', 'Speed', 'Step time, ' + L.A.toLowerCase() + ' / ' + L.B.toLowerCase(), 'Tracking', 'Calibration', 'Note', 'Footage file', ''];
   const tbl = el('table', {}, el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { class: i >= 2 && i <= 4 ? 'num' : '', text: h })))),
     el('tbody', {}, mine.slice().reverse().map((s) => el('tr', {},
       el('td', { text: niceDate(s.date, true) }), el('td', { text: s.view === 'side' ? 'Side' : 'Front' }),
@@ -1077,11 +1122,12 @@ function renderHistory() {
       el('td', { class: 'num', text: isNum((s.m || {}).speedMps) ? cell(s, 'speedMps', 2) + ' m/s' : isNum((s.m || {}).speed) ? cell(s, 'speed', 2) + ' leg/s' : '–' }),
       el('td', { class: 'num', text: pair(s, 'stepTime', 2) }),
       el('td', { text: s.q ? (s.q.level === 'good' ? 'Good' : s.q.level === 'warn' ? 'With cautions' : 'Poor') : '' }),
+      el('td', { text: calWords(s) }),
       el('td', { text: s.note || '' }), el('td', { class: 'file', text: s.video || '' }), el('td', {}, del(s))))));
 
   const stamp = todayISO();
   const backup = () => {
-    download('gait-tracker-backup-' + stamp + '.json', JSON.stringify({ app: 'gait-tracker', version: E.VERSION, sessions: S.data.sessions }, null, 1), 'application/json');
+    download('gait-tracker-backup-' + stamp + '.json', JSON.stringify({ app: 'gait-tracker', version: E.VERSION, notice: NOTICE, sessions: S.data.sessions }, null, 1), 'application/json');
     S.data.backupAt = new Date().toISOString(); S.data.backupDay = stamp;
     persist(); renderHistory();
   };
@@ -1098,7 +1144,7 @@ function renderHistory() {
       el('button', { class: 'btn', type: 'button', text: 'Download backup', on: { click: backup } }),
       el('button', { class: 'btn', type: 'button', text: 'Copy as spreadsheet', on: { click: () => { try { navigator.clipboard.writeText(toCsv(S.data.sessions)).then(() => toast('Copied. Paste into a spreadsheet.'), () => toast('Copying is blocked here. Use Download as spreadsheet.')); } catch (e) { toast('Copying is blocked here. Use Download as spreadsheet.'); } } } }),
       el('button', { class: 'btn', type: 'button', text: 'Restore a backup', on: { click: () => restore.click() } }), restore),
-    el('p', { class: 'note', style: 'margin-top:14px', text: 'Sessions are kept in this browser on this device' + (Store.works ? ', separately for each address this page is opened from' : ', but this browser is not keeping them between visits') + '. Clearing the browser data removes them, so download a backup after each clinic day' + (Store.works ? ', and restore it if you move this page to a new address' : '') + '. ' + backupLine + ' In the CSV file, columns ending in L and R are the left and right legs.' })));
+    el('p', { class: 'note', style: 'margin-top:14px', text: 'Sessions are kept in this browser on this device' + (Store.works ? ', separately for each address this page is opened from' : ', but this browser is not keeping them between visits') + '. Clearing the browser data removes them, so download a backup after each clinic day' + (Store.works ? ', and restore it if you move this page to a new address' : '') + '. ' + backupLine + ' In the CSV file, columns ending in L and R are the left and right legs. The Calibration column says what each session was calibrated for; sessions saved before calibration was added show None.' })));
 }
 
 /* ------------------------------------------------------------------ session details form */
@@ -1134,7 +1180,15 @@ function init() {
   if (phone) { initPhone(phone); return; }
 
   Object.assign(ui, { stage: $('#stage'), video: $('#video'), empty: $('#stage-empty'), status: $('#status'), progress: $('#progress'), actions: $('#actions'), people: $('#people'), player: $('#player'), keyline: $('#keyline'), file: $('#file'), results: $('#results'), history: $('#history-body'),
-    pair: $('#pair'), camrow: $('#camrow'), camsel: $('#cam-source'), live: $('#live'), rec: $('#rec'), footage: $('#footage'), keep: $('#keep-footage'), keep2: $('#keep-tracked'), burn: $('#burn') });
+    pair: $('#pair'), camrow: $('#camrow'), camsel: $('#cam-source'), live: $('#live'), rec: $('#rec'), footage: $('#footage'), keep: $('#keep-footage'), keep2: $('#keep-tracked'), burn: $('#burn'),
+    marks: $('#marks'), loupe: $('#loupe'), calline: $('#calline'), calib: $('#calib'), left: $('#view-analyze .left') });
+  bindMarks();
+  // The notice stays at the foot of the window; whatever else sits there moves up by its height.
+  const notice = $('#notice'), foot = () => document.documentElement.style.setProperty('--foot', Math.ceil(notice.getBoundingClientRect().height) + 'px');
+  foot();
+  window.addEventListener('resize', foot);
+  if (typeof ResizeObserver !== 'undefined') { new ResizeObserver(foot).observe(notice); new ResizeObserver(() => { if (!ui.marks.hasAttribute('hidden')) renderMarks(); }).observe(ui.stage); }
+  $('#notice-more').addEventListener('click', (e) => { e.preventDefault(); go('guide'); const at = $('#guide-trust'); if (at) at.scrollIntoView({ block: 'start' }); });
   ui.keep.addEventListener('change', () => { setKeep(KEEP_KEY, ui.keep.checked); ui.keep2.disabled = !ui.keep.checked; });
   ui.keep2.addEventListener('change', () => setKeep(TRACKED_KEY, ui.keep2.checked));
   buildLive();

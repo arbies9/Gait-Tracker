@@ -149,7 +149,7 @@ print(json.dumps({'texts': [str(c.value) for row in rep.iter_rows() for c in row
 import openpyxl, json
 wb = openpyxl.load_workbook('${one}')
 print(json.dumps({'texts': [str(c.value) for row in wb['Progress'].iter_rows() for c in row if c.value is not None], 'footer': wb['Progress'].oddFooter.left.text, 'pics': len(wb['Progress']._images), 'rows': wb['Sessions'].max_row}))`);
-  check('History for a patient with one visit, and a code full of awkward characters', res.problems.length === 0 && onebook.texts.includes('Tom & "Jerry" <1>') && onebook.texts.some((t) => /One visit is saved for this patient so far/.test(t)) && /history for Tom Jerry <1>$/.test(onebook.footer) && onebook.pics > 3 && path.basename(one).startsWith('gait-tracker_Tom-Jerry-1_'), res.problems.join(' || ') || path.basename(one) + ', ' + onebook.pics + ' charts, footer: ' + onebook.footer);
+  check('History for a patient with one visit, and a code full of awkward characters', res.problems.length === 0 && onebook.texts.includes('Tom & "Jerry" <1>') && onebook.texts.some((t) => /One visit is saved for this patient so far/.test(t)) && /history for Tom Jerry <1>\nA tool that can make mistakes\. Check its numbers before relying on them\.$/.test(onebook.footer) && onebook.pics > 3 && path.basename(one).startsWith('gait-tracker_Tom-Jerry-1_'), res.problems.join(' || ') || path.basename(one) + ', ' + onebook.pics + ' charts, footer: ' + onebook.footer);
 } catch (e) {
   problems.push('test stopped: ' + e.message.split('\n')[0]);
   console.log('FAIL test stopped -> ' + e.stack.split('\n').slice(0, 6).join(' | '));

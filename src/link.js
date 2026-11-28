@@ -102,6 +102,7 @@ const Link = {
    * on.state(name, detail): opening | waiting | offline | refused | connecting | connected | stalled | failed | left
    * on.stream(mediaStream, [width, height] of the phone's camera picture), on.stats({ fps, w, h, route })
    * on.recording({ id, ok }), on.progress(id, fraction), on.clip({ id, blob }): footage recorded on the phone
+   * on.level({ roll, pitch } or { none: true }): how the phone is held, by its own sensor. on.lens(): it switched camera
    */
   host(on, renew) {
     const card = stationCard(renew);
@@ -119,6 +120,8 @@ const Link = {
       let m;
       try { m = JSON.parse(data); } catch (e) { return; }
       if (m.op === 'recording' && on.recording) on.recording(m);
+      else if (m.op === 'level' && on.level) on.level(m);
+      else if (m.op === 'lens' && on.lens) on.lens(m);
       else if (m.op === 'clip' && m.size > 0 && m.size < 2e9) inbound = { id: m.id, size: m.size, mime: String(m.mime || 'video/mp4'), parts: [], got: 0 };
       else if (m.op === 'clip-end' || m.op === 'clip-fail') {
         const c = inbound && inbound.id === m.id ? inbound : null;
@@ -443,6 +446,49 @@ function initPhone(target) {
     if (own) { take = { id: m.id, own }; note('Recording the walk'); }
     if (link) link.tell({ op: 'recording', id: m.id, ok: !!own });
   }
+  // How the phone is held, from its own sensor: shown here so the phone can be set level, and passed
+  // to the computer, which records it with each walk and notices when the phone has been moved.
+  const levelBox = $('#p-level'), levelText = $('#p-level-text'), levelLine = $('#p-line');
+  let tiltNow = null, tiltSent = null, tiltAt = 0, tiltTimer = 0, tiltSince = 0;
+  const screenTurn = () => (screen.orientation && isNum(screen.orientation.angle) ? screen.orientation.angle : isNum(window.orientation) ? ((window.orientation % 360) + 360) % 360 : 0);
+  function onTilt(e) {
+    const t = E.tilt(e.beta, e.gamma, screenTurn());
+    if (!t) return;
+    // Counted from the nearest right angle, as a camera's own level line does.
+    t.roll -= 90 * Math.round(t.roll / 90);
+    // Smoothed a little: the sensor jitters by a few tenths of a degree.
+    tiltNow = tiltNow && Math.abs(t.roll - tiltNow.roll) < 20 ? { roll: tiltNow.roll + 0.25 * (t.roll - tiltNow.roll), pitch: tiltNow.pitch + 0.25 * (t.pitch - tiltNow.pitch) } : t;
+    showTilt();
+  }
+  function showTilt() {
+    const t = tiltNow, on = !!t && !!stream;
+    levelBox.hidden = !on;
+    if (!on) return;
+    const off = Math.abs(t.roll), fine = off <= 1;
+    levelBox.dataset.tone = fine ? 'on' : 'wait';
+    levelLine.style.setProperty('--roll', t.roll.toFixed(1) + 'deg');
+    const text = (fine ? 'Level' : off.toFixed(1) + '° off level') + (Math.abs(t.pitch) >= 3 ? ', pointing ' + Math.abs(t.pitch).toFixed(0) + '° ' + (t.pitch < 0 ? 'down' : 'up') : '');
+    if (levelText.textContent !== text) levelText.textContent = text;
+  }
+  function sendTilt() {
+    if (!link || !stream) return;
+    const now = Date.now(), t = tiltNow;
+    const m = t ? { op: 'level', roll: +t.roll.toFixed(1), pitch: +t.pitch.toFixed(1) } : { op: 'level', none: true };
+    const changed = !tiltSent || m.none !== tiltSent.none || (!m.none && (Math.abs(m.roll - tiltSent.roll) >= 0.1 || Math.abs(m.pitch - tiltSent.pitch) >= 0.5));
+    if (!changed && now - tiltAt < 3000) return;
+    if (t === null && now - tiltSince < 2500) return;       // give the sensor a moment before saying there is none
+    if (link.tell(m)) { tiltSent = m; tiltAt = now; }
+  }
+  function startTilt() {
+    const D = window.DeviceOrientationEvent;
+    tiltNow = null; tiltSent = null; tiltSince = Date.now();
+    clearInterval(tiltTimer); tiltTimer = setInterval(sendTilt, 500);
+    if (!D) return;
+    const listen = () => window.addEventListener('deviceorientation', onTilt);
+    // iPhones ask before a page may read the motion sensor, and only when asked from a tap.
+    if (typeof D.requestPermission === 'function') { try { D.requestPermission().then((r) => { if (r === 'granted') listen(); }, () => {}); } catch (e) { /* no level reading then */ } } else listen();
+  }
+  function stopTilt() { clearInterval(tiltTimer); tiltTimer = 0; window.removeEventListener('deviceorientation', onTilt); tiltNow = null; levelBox.hidden = true; }
   const HINT = hint.textContent;
   const turnHint = () => { hint.textContent = (window.innerHeight > window.innerWidth ? 'For a side view, turn the phone sideways. ' : '') + HINT; };
   turnHint();
@@ -455,8 +501,10 @@ function initPhone(target) {
     errBox.hidden = true;
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fail('This browser will not allow camera use on this address. The page has to be opened from an https address.');
     if (Link.blocker()) return fail('This browser cannot make a direct video link. Try the phone’s main browser (Safari or Chrome).');
+    stopTilt(); startTilt();             // asked for here, while this is still the tap on the button
     try { stream = await camera(); }
     catch (e) {
+      stopTilt();
       return fail(/NotAllowed|Permission|denied/i.test(String(e && (e.name + e.message)))
         ? 'Camera use was not allowed. Allow the camera for this page in the browser’s settings, then press Start the camera again.'
         : 'The camera could not be started. Close other apps that use the camera and try again.');
@@ -469,7 +517,7 @@ function initPhone(target) {
   }
   function connect() {
     if (link) link.close();
-    link = Link.guest(target, () => stream.getVideoTracks()[0], { state: show, order });
+    link = Link.guest(target, () => stream.getVideoTracks()[0], { state: (s) => { show(s); if (s === 'connected') tiltSent = null; }, order });
   }
   function stop() {
     endTake(null);
@@ -478,6 +526,7 @@ function initPhone(target) {
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     video.srcObject = null;
+    stopTilt();
     try { if (lock) lock.release(); } catch (e) { /* already released */ }
     lock = null;
     card.hidden = false; bar.hidden = true; hint.hidden = true; pill.hidden = true; again.hidden = true;
@@ -495,6 +544,7 @@ function initPhone(target) {
       video.play().catch(() => {});
       if (link) await link.swap(next.getVideoTracks()[0]);
       old.getTracks().forEach((t) => t.stop());
+      if (link) link.tell({ op: 'lens' });        // another lens in another place: a calibration no longer fits
     } catch (e) {
       facing = facing === 'environment' ? 'user' : 'environment';
       if (stream.getVideoTracks()[0].readyState === 'ended') { try { stream = await camera(); video.srcObject = stream; video.play().catch(() => {}); if (link) await link.swap(stream.getVideoTracks()[0]); } catch (x) { stop(); fail('The camera could not be started again. Press Start the camera.'); } }
@@ -512,5 +562,5 @@ function initPhone(target) {
       try { const next = await camera(); stream = next; video.srcObject = next; video.play().catch(() => {}); if (link) { await link.swap(next.getVideoTracks()[0]); link.retry(); } } catch (e) { stop(); }
     }
   });
-  window.GaitTrackerPhone = { get state() { return pill.textContent; } };
+  window.GaitTrackerPhone = { get state() { return pill.textContent; }, get level() { return tiltNow; } };
 }
