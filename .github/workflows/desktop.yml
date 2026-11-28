@@ -1,0 +1,81 @@
+name: Desktop app
+
+# Builds Gait Tracker as a desktop app: an installer for Windows and a disk image for Mac.
+# Each one is built on GitHub's own Windows or Mac machine, and the packaged app is then started
+# there and made to test itself (desktop/self-test.mjs) before anything is kept.
+#
+# A pull request that touches the app only builds and tests. A push to main also publishes the
+# two files as a release named after the version in desktop/package.json, on the Releases page.
+
+on:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'build.mjs', 'index.html', '.github/workflows/desktop.yml']
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'src/**', 'build.mjs', 'index.html', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, flag: --win }
+          - { name: Mac, os: macos-latest, flag: --mac }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build the page from its source
+        run: node build.mjs
+
+      - name: Install the build tools
+        working-directory: desktop
+        run: npm ci
+
+      - name: Gather the page and the tracking engine
+        working-directory: desktop
+        run: npm run prepare-app
+
+      - name: Build the app
+        working-directory: desktop
+        run: npm run dist -- ${{ matrix.flag }}
+
+      - name: Start the packaged app and have it test itself
+        working-directory: desktop
+        run: node self-test.mjs
+
+      - name: List what was built
+        working-directory: desktop
+        run: ls -la dist
+
+      - name: Publish on the Releases page
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          sed "s/{version}/$version/g" RELEASE-NOTES.md > notes.md
+          # Both machines get here; whichever is first makes the release, the other finds it there.
+          gh release create "$tag" --title "Gait Tracker $version" --notes-file notes.md --target "$GITHUB_SHA" || gh release view "$tag" > /dev/null
+          files=(dist/Gait-Tracker-*.exe dist/Gait-Tracker-*.dmg)
+          gh release upload "$tag" "${files[@]}" --clobber

@@ -1,0 +1,100 @@
+{
+  "name": "gait-tracker",
+  "productName": "Gait Tracker",
+  "version": "0.2.0",
+  "description": "Walking analysis from video, for prosthetics follow-up",
+  "homepage": "https://github.com/arbies9/Gait-Tracker",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arbies9/Gait-Tracker.git"
+  },
+  "author": "Gait Tracker",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "prepare-app": "node prepare.mjs",
+    "start": "electron .",
+    "dist": "electron-builder --publish never",
+    "self-test": "node self-test.mjs"
+  },
+  "gaitTracker": {
+    "phonePage": "https://arbies9.github.io/Gait-Tracker/"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.arbies9.gait-tracker",
+    "productName": "Gait Tracker",
+    "copyright": "Gait Tracker is a tool and can make mistakes. Not a medical device.",
+    "files": [
+      "main.js",
+      "package.json",
+      "app/**/*"
+    ],
+    "asar": true,
+    "compression": "normal",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Gait-Tracker-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Gait Tracker",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.medical",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "Gait-Tracker-${version}-mac.${ext}",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Gait Tracker films a patient's walk to measure it. The picture is analysed on this Mac and is not uploaded."
+      }
+    },
+    "dmg": {
+      "title": "Gait Tracker ${version}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Science",
+      "artifactName": "Gait-Tracker-${version}.${ext}"
+    }
+  }
+}

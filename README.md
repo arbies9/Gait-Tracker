@@ -11,7 +11,16 @@ before relying on them. The page says so on every screen, and so does every file
 
 ## Using it
 
-Open `index.html` in a current browser (Chrome, Edge, Safari or Firefox). Nothing has to be installed.
+There are two ways to run it. They are the same tool and look the same.
+
+- **In a browser:** open `index.html` in a current browser (Chrome, Edge, Safari or Firefox), or
+  open the address GitHub Pages gives it. Nothing has to be installed, and it works on phones.
+- **As a desktop app, for Windows and Mac:** download the installer from the repository's
+  [Releases page](https://github.com/arbies9/Gait-Tracker/releases/latest). The body-tracking
+  engine is built into the app, so it measures a walk with no internet connection. See
+  [The desktop app](#the-desktop-app) below.
+
+In a browser:
 
 - **A video file, or a camera on the computer:** works from the file as it is.
 - **A phone as a wireless camera:** the phone has to open the same page, so the page must be opened
@@ -54,6 +63,36 @@ Saved sessions stay in the browser's own storage on that computer, separately fo
 page is opened from. Download a backup from the History page, and restore it after moving the page
 to a new address.
 
+## The desktop app
+
+The app in `desktop/` shows the same page in its own window (Electron). What it adds: the tracking
+engine is inside the app, files are saved straight to the Downloads folder, and the camera is
+allowed for the app's own page only. A phone used as a wireless camera still opens the web copy
+of the page, at the address in `desktop/package.json` under `gaitTracker.phonePage`, so GitHub
+Pages has to be on for that feature.
+
+**Installing it.** The apps are not signed with paid certificates, so both systems ask before
+opening them the first time:
+
+- **Windows:** open `Gait-Tracker-Setup-<version>.exe`. If Windows says "Windows protected your
+  PC", choose More info, then Run anyway. It installs for your own user account.
+- **Mac:** open `Gait-Tracker-<version>-mac.dmg` and drag Gait Tracker into Applications. Open it;
+  macOS says it cannot verify the app. Then open System Settings, Privacy & Security, scroll to
+  Security and click Open Anyway.
+
+**Building it.** GitHub builds both files (`.github/workflows/desktop.yml`): a pull request that
+touches the app builds and tests it, and a push to `main` also publishes the two files as a release
+named after the version in `desktop/package.json`. Each packaged app is started on the machine that
+built it and tests itself there before anything is published. To build on your own computer:
+
+    cd desktop
+    npm install
+    npm run prepare-app     # the page, MediaPipe and its model go into desktop/app
+    npm run dist            # the installer for the system you are on, in desktop/dist
+    npm run self-test       # start the packaged app and have it test itself
+
+To publish a new version, change `version` in `desktop/package.json` and merge to `main`.
+
 ## Building it
 
 The page is put together from the files in `src/`:
@@ -76,6 +115,8 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 | `src/app-c.js` | The three screens and what the buttons do |
 | `src/vendor-qr.js` | A QR code generator by someone else (see below), minified |
 | `src/template.html`, `src/styles.css` | The page itself and how it looks |
+| `desktop/main.js` | The desktop app: its window, the built-in tracking engine, saving files, its self-test |
+| `desktop/prepare.mjs`, `desktop/self-test.mjs` | What goes inside the app, and the check that the packaged app works |
 
 ## Tests
 
@@ -95,9 +136,12 @@ Office schema files they use are not kept in this repository.
 ## Other people's work
 
 - **MediaPipe Tasks Vision and the Pose Landmarker model** (Google, Apache License 2.0) do the body
-  tracking. They are not in this repository: the page downloads them when a walk is first measured.
+  tracking. They are not in this repository: the page downloads them when a walk is first measured,
+  and the desktop app has them built in when it is made.
   While it runs, MediaPipe reports statistics about its own use to Google; the page's Privacy
   section describes this.
+- **Electron** (MIT License) and Chromium are what the desktop app runs on. They are downloaded when
+  the app is built and are not in this repository.
 - **QR Code Generator for JavaScript** by Kazuhiko Arase (MIT License) draws the code a phone scans.
   It is included, minified, as `src/vendor-qr.js`, with its notice at the top of the file.
 - The way foot contacts are timed follows Zeni and colleagues (2008) and Stenum and colleagues

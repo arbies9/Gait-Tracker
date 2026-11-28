@@ -123,7 +123,7 @@ const Pose = (() => {
       });
     }
     if (!model) {
-      say('Downloading the body-tracking model (9 MB, first time only)');
+      say(CONFIG.desktop ? 'Loading the body-tracking model' : 'Downloading the body-tracking model (9 MB, first time only)');
       model = await firstThatWorks(MODEL_URLS, async (u) => {
         const r = await fetch(u);
         if (!r.ok) throw new Error('HTTP ' + r.status);

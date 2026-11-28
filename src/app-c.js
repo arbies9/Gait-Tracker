@@ -146,7 +146,15 @@ function compute() {
 }
 function explain(err) {
   const msg = String((err && err.message) || err || '');
+  // Without WebGL the tracking engine cannot start at all, and its own error says nothing useful.
+  let webgl = false;
+  try { const c = document.createElement('canvas'); webgl = !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { webgl = false; }
+  if (!webgl || /activeTexture|kGpuService|WebGL/i.test(msg)) {
+    return CONFIG.desktop ? 'The body tracking could not start because this computer’s graphics are not available to the app. Update the graphics driver, or try another computer.'
+      : 'The body tracking could not start because this browser has no graphics acceleration (WebGL). Turn on “Use graphics acceleration when available” in the browser’s settings and restart it, or try another browser or computer.';
+  }
   if (/import|fetch|module|network|load|HTTP|Failed/i.test(msg)) {
+    if (CONFIG.desktop) return 'The tracking engine inside this app could not be started. Close Gait Tracker and open it again; if that does not help, install it again.';
     return 'The tracking engine could not be downloaded. Check the internet connection. If this page is open inside an app preview (a chat app or a mail attachment viewer), save the file and open it in a browser such as Chrome, Edge, Safari or Firefox instead.';
   }
   return 'Something went wrong while tracking: ' + msg.slice(0, 160);
@@ -369,7 +377,7 @@ function renderPair() {
       el('div', { class: 'pair-text' },
         el('h3', { text: 'Use a phone as the camera' }),
         el('ol', {},
-          el('li', { text: 'Point the phone’s camera at the code and open the link.' }),
+          el('li', { text: CONFIG.desktop ? 'Point the phone’s camera at the code and open the link. It opens the web copy of Gait Tracker.' : 'Point the phone’s camera at the code and open the link.' }),
           el('li', { text: 'Press Start the camera and allow camera use.' }),
           el('li', { text: 'Stand the phone at hip height, side-on to the walkway.' })),
         el('p', { class: 'pair-status', id: 'pair-status', role: 'status' }),
@@ -1175,6 +1183,8 @@ function go(tab) {
   window.scrollTo(0, 0);
 }
 function init() {
+  // The page and the desktop app share one file; a few sentences are true of only one of them.
+  document.querySelectorAll(CONFIG.desktop ? '[data-web-only]' : '[data-desktop-only]').forEach((n) => n.remove());
   // A phone that scanned the computer's code opens this page as a camera, not as the app.
   const phone = Link.parse(location.hash);
   if (phone) { initPhone(phone); return; }
