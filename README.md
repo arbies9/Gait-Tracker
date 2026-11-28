@@ -20,12 +20,25 @@ There are two ways to run it. They are the same tool and look the same.
   engine is built into the app, so it measures a walk with no internet connection. See
   [The desktop app](#the-desktop-app) below.
 
-In a browser:
+### Using a phone as the camera
 
-- **A video file, or a camera on the computer:** works from the file as it is.
-- **A phone as a wireless camera:** the phone has to open the same page, so the page must be opened
-  from an `https` address. GitHub Pages is enough: turn Pages on for the `main` branch in the
-  repository's settings, then open the address it gives on the computer.
+The computer runs Gait Tracker. The phone is only the camera, and nothing is installed on it.
+
+1. In Gait Tracker on the computer, press **Phone as camera**. A code appears.
+2. Open the Camera app on the phone, point it at the code and tap the link.
+3. On the phone, tap **Start the camera**. Its picture appears on the computer.
+
+It is the same whether the computer runs the desktop app or the web page. The link opens the web
+page in the phone's browser as a camera, and the picture travels straight from the phone to the
+computer. Both need the internet to find each other. The web page is published to GitHub Pages by
+the workflow in this repository (the `gh-pages` branch), so there is nothing to set up.
+
+On a Mac, an iPhone signed in to the same Apple account can also be picked straight from the
+Camera list, with no code to scan. Turn off Center Stage and other video effects first: they move
+and reframe the picture.
+
+A phone can also run Gait Tracker by itself: open the web page on the phone, record the walk and
+read the results there.
 
 The first time a walk is measured, the page downloads its body-tracking software (MediaPipe Pose
 Landmarker) from public servers. The video is analysed in the browser and is not uploaded. The
@@ -67,9 +80,8 @@ to a new address.
 
 The app in `desktop/` shows the same page in its own window (Electron). What it adds: the tracking
 engine is inside the app, files are saved straight to the Downloads folder, and the camera is
-allowed for the app's own page only. A phone used as a wireless camera still opens the web copy
-of the page, at the address in `desktop/package.json` under `gaitTracker.phonePage`, so GitHub
-Pages has to be on for that feature.
+allowed for the app's own page only. A phone used as a wireless camera opens the web page, at the
+address in `desktop/package.json` under `gaitTracker.phonePage`.
 
 **Installing it.** The apps are not signed with paid certificates, so both systems ask before
 opening them the first time:
@@ -82,7 +94,7 @@ opening them the first time:
 
 **Building it.** GitHub builds both files (`.github/workflows/desktop.yml`): a pull request that
 touches the app builds and tests it, and a push to `main` also publishes the two files as a release
-named after the version in `desktop/package.json`. Each packaged app is started on the machine that
+named after the version in `desktop/package.json`, and the web page to the `gh-pages` branch. Each packaged app is started on the machine that
 built it and tests itself there before anything is published. To build on your own computer:
 
     cd desktop

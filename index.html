@@ -539,7 +539,7 @@ body.phone-cam .notice { display: none; }
       <div>
         <h3 style="margin-top:18px">A camera connected to this computer</h3>
         <ol class="steps">
-          <li>Plug in a USB camera, or set a phone up as this computer's webcam if your phone and computer offer that.</li>
+          <li>Plug in a USB camera. On a Mac, an iPhone signed in to the same Apple account can be the camera with nothing to plug in or scan: bring it near and it appears under Camera by its name. Turn off Center Stage and the other video effects on the Mac first, because they move and reframe the picture.</li>
           <li>Press Live camera, then pick it under Camera. The choice is remembered for next time.</li>
           <li>Place it as in the filming steps above and watch the Body readout: it says when the feet or head are cut off or the patient is too far away.</li>
           <li>Press Calibrate once the camera stands where it will stay. The calibration is remembered for twelve hours, so closing the camera does not lose it. Do it again if the camera moves.</li>
@@ -552,8 +552,8 @@ body.phone-cam .notice { display: none; }
         <h3 style="margin-top:18px">A phone, over Wi-Fi</h3>
         <ol class="steps">
           <li data-web-only>Open this page from a web address (https) on the computer. The phone has to open the same page, so a copy saved as a file on the computer will not do.</li>
-          <li data-desktop-only>The phone opens the web copy of Gait Tracker, so both the phone and this computer need the internet to find each other.</li>
-          <li>Press Phone as camera and scan the code with the phone. On the phone, press Start the camera, and allow motion sensing if the phone asks: that is how it shows whether it is level.</li>
+          <li data-desktop-only>Nothing is installed on the phone. The code opens a camera page in the phone's browser, so the phone and this computer both need the internet to find each other.</li>
+          <li>Press Phone as camera, then open the Camera app on the phone and point it at the code. Tap the link, tap Start the camera, and allow motion sensing if the phone asks: that is how it shows whether it is level.</li>
           <li>Put both devices on the same Wi-Fi network. Guest networks often stop devices from reaching each other.</li>
           <li>Set the phone straight until the line on its screen reads level, then press Calibrate on the computer. If the phone is moved afterwards, the computer says so.</li>
           <li>Keep the phone's screen on and this tab in front while measuring. The phone stays paired until this tab is closed.</li>
@@ -5612,6 +5612,9 @@ const PAIR_BLOCKED = {
   insecure: ['This address is not secure',
     'Phones only allow camera use on https addresses, and this page is open on a plain http one. Open it from an https address to use a phone as the camera.'],
   unsupported: ['This browser cannot make a direct video link', 'Try a current version of Chrome, Edge, Safari or Firefox.'],
+  nopage: ['The camera page for phones is not online',
+    'A phone joins by opening a web page in its browser, and that page was not found at ' + PHONE_PAGE + '. It may not have been published yet.',
+    'A camera connected to this computer needs none of that: choose it under Camera. On a Mac, an iPhone signed in to the same Apple account appears there too.'],
 };
 const PAIR_WORDS = {
   opening: 'Reaching the pairing service…',
@@ -5627,7 +5630,7 @@ const PAIR_WORDS = {
   left: 'The phone stopped sending. Press Start the camera on the phone, or scan the code again.',
 };
 function renderPair() {
-  const p = cam.pair, box = ui.pair, blocked = PAIR_BLOCKED[p.state];
+  const p = cam.pair, box = ui.pair, blocked = PAIR_BLOCKED[p.nopage ? 'nopage' : p.state];
   if (blocked) {
     delete box.dataset.url;
     box.replaceChildren(el('div', { class: 'pair-text' }, el('h3', { text: blocked[0] }), blocked.slice(1).map((t) => el('p', { text: t }))));
@@ -5641,14 +5644,14 @@ function renderPair() {
       el('div', { class: 'pair-text' },
         el('h3', { text: 'Use a phone as the camera' }),
         el('ol', {},
-          el('li', { text: CONFIG.desktop ? 'Point the phone’s camera at the code and open the link. It opens the web copy of Gait Tracker.' : 'Point the phone’s camera at the code and open the link.' }),
-          el('li', { text: 'Press Start the camera and allow camera use.' }),
+          el('li', { text: 'Open the Camera app on the phone, point it at this code and tap the link that appears.' }),
+          el('li', { text: 'On the phone, tap Start the camera and allow camera use.' }),
           el('li', { text: 'Stand the phone at hip height, side-on to the walkway.' })),
         el('p', { class: 'pair-status', id: 'pair-status', role: 'status' }),
         el('div', { class: 'pair-more' },
           el('button', { class: 'btn small', type: 'button', text: 'Copy the link', on: { click: copy } }),
           el('button', { class: 'btn quiet small', type: 'button', text: 'New code', on: { click: () => openPhone(true) } })),
-        el('p', { text: 'Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this tab is closed.' })));
+        el('p', { text: 'Nothing is installed on the phone: the link opens a camera page in its browser. Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this ' + (CONFIG.desktop ? 'window' : 'tab') + ' is closed.' })));
   }
   $('#pair-status').textContent = PAIR_WORDS[p.state] || '';
 }
@@ -5681,6 +5684,11 @@ function openPhone(renew) {
       clip: (c) => { if (pendingClip && pendingClip.id === c.id) pendingClip.done(c.blob); },
     }, renew === true);
     me.pair.url = me.link.url;
+    // The desktop app sends phones to a web page. If that page is not there, say so instead of showing a code that leads nowhere.
+    if (PHONE_PAGE) fetch(PHONE_PAGE, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : ''), () => null).then((text) => {
+      if (text === null || /Gait Tracker/.test(text) || cam !== me || me.mode !== 'pair') return;       // null: no answer at all; the pairing status covers being offline
+      me.pair.nopage = true; renderStage();
+    });
     Pose.ensure(() => {}).catch(() => {});   // fetch the tracking engine while the phone is being set up
   }
   renderStage(); renderResults();

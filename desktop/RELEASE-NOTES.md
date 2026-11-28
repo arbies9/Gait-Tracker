@@ -15,9 +15,19 @@ Gait Tracker as a desktop app for Windows and Mac. It is the same tool as the we
 3. Open System Settings, choose **Privacy & Security**, scroll to **Security** and click **Open Anyway**. That button stays for about an hour after step 2.
 4. The first time a camera is used, allow camera access.
 
-## Phones and tablets
+## Using a phone as the camera
 
-No app is needed. Use the web page in the phone's browser. A phone used as a wireless camera for the desktop app also opens the web page, from the code the app shows, so the web page has to be online.
+The computer runs Gait Tracker. The phone is only the camera, and nothing is installed on it.
+
+1. In Gait Tracker on the computer, press **Phone as camera**. A code appears.
+2. Open the Camera app on the phone, point it at the code and tap the link.
+3. On the phone, tap **Start the camera**. Its picture appears on the computer.
+
+Both need the internet to find each other. On a Mac, an iPhone signed in to the same Apple account can also be picked straight from the Camera list, with no code.
+
+## Phones and tablets on their own
+
+No app is needed. Open the web page in the phone's browser.
 
 ## Good to know
 

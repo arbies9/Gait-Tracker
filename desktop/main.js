@@ -159,7 +159,15 @@ async function pageTest() {
   await step('the notice is on screen', async () => { const n = document.querySelector('#notice'), r = n.getBoundingClientRect(); if (!(r.height > 0) || !/can make mistakes/.test(n.textContent)) throw new Error('not shown'); return n.textContent.replace(/\s+/g, ' ').trim().slice(0, 60) + '…'; });
   await step('a simulated walk is measured', async () => { click('Side-view example'); await wait(() => G().state.result && G().state.result.ok && document.querySelector('#results .tiles'), 30000, 'the results'); const r = G().state.result; if (!(r.timing.cadence > 80 && r.timing.cadence < 120) || r.lengths.scale !== 'marks') throw new Error('cadence ' + r.timing.cadence + ', scale ' + r.lengths.scale); return 'cadence ' + r.timing.cadence + ' steps/min, speed ' + r.lengths.speedMps + ' m/s'; });
   await step('a session is saved and kept', async () => { click('Save this session'); await sleep(200); const d = JSON.parse(localStorage.getItem('gait-tracker/v1') || '{}'); if (!d.sessions || d.sessions.length !== 1) throw new Error('not in storage'); return d.sessions.length + ' session for ' + d.sessions[0].patient; });
-  await step('an Excel workbook is made', async () => { const b = await G().walkWorkbook(); if (!(b.size > 30000)) throw new Error('only ' + b.size + ' bytes'); click('Download as Excel'); return Math.round(b.size / 1024) + ' KB'; });
+  await step('an Excel workbook is made', async () => {
+    const b = await G().walkWorkbook();
+    if (!(b.size > 30000)) throw new Error('only ' + b.size + ' bytes');
+    click('Download as Excel');
+    // The button reads "Making the Excel file…" until the file has been handed over; the next step must not start before that.
+    await sleep(100);
+    await wait(() => { const x = document.querySelector('#excel'); return x && !x.disabled && x.textContent === 'Download as Excel'; }, 60000, 'the Excel file to be saved');
+    return Math.round(b.size / 1024) + ' KB';
+  });
   await step('the tracking engine starts from inside the app', async () => { await G().pose.ensure(() => {}); const d = await G().pose.people(1); return 'running on the ' + (d === 'GPU' ? 'graphics chip' : 'processor'); });
   await step('the camera opens and its frames are analysed', async () => {
     click('Live camera');

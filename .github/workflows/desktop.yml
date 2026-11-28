@@ -4,8 +4,11 @@ name: Desktop app
 # Each one is built on GitHub's own Windows or Mac machine, and the packaged app is then started
 # there and made to test itself (desktop/self-test.mjs) before anything is kept.
 #
-# A pull request that touches the app only builds and tests. A push to main also publishes the
-# two files as a release named after the version in desktop/package.json, on the Releases page.
+# A pull request that touches the app only builds and tests. A push to main also publishes:
+#  - the two files, as a release named after the version in desktop/package.json;
+#  - the page itself, to the gh-pages branch, which GitHub Pages serves as the web version. That
+#    is the page a phone opens when it is used as a wireless camera, for the web version and the
+#    desktop app alike.
 
 on:
   pull_request:
@@ -23,6 +26,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  web:
+    name: Web page
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the page from its source
+        run: node build.mjs
+      - name: Put the page online
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site
+          cp index.html site/index.html
+          touch site/.nojekyll
+          cd site
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Gait Tracker web page, built from ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

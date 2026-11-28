@@ -78,7 +78,8 @@
       "gatekeeperAssess": false,
       "artifactName": "Gait-Tracker-${version}-mac.${ext}",
       "extendInfo": {
-        "NSCameraUsageDescription": "Gait Tracker films a patient's walk to measure it. The picture is analysed on this Mac and is not uploaded."
+        "NSCameraUsageDescription": "Gait Tracker films a patient's walk to measure it. The picture is analysed on this Mac and is not uploaded.",
+        "NSCameraUseContinuityCameraDeviceType": true
       }
     },
     "dmg": {
