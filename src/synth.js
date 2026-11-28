@@ -218,7 +218,8 @@
    * Returns { frames: [{ t, poses: [pose] }], width, height, fps, truth }.
    */
   function simulate(opts) {
-    const o = Object.assign({ view: 'side', passes: 2, stridesPerPass: 5, fps: 30, noisePx: 0, dropout: 0, seed: 7, legMeters: 0.86, firstHeading: 0 }, opts || {});
+    // rollDeg: the camera is not level, and turns the picture clockwise by this much.
+    const o = Object.assign({ view: 'side', passes: 2, stridesPerPass: 5, fps: 30, noisePx: 0, dropout: 0, seed: 7, legMeters: 0.86, firstHeading: 0, rollDeg: 0 }, opts || {});
     const g = Object.assign({}, DEFAULTS, opts || {});
     for (const k of ['stance', 'stepLength', 'lift', 'toePitch']) g[k] = Object.assign({}, DEFAULTS[k], (opts || {})[k]);
     const side = o.view === 'side';
@@ -244,12 +245,21 @@
         ? { C: [far, 1.0, 0], d: [-1, 0, 0], r: [0, 0, -1], f: 0.6 * H * (3 / o.legMeters) / 2.04 }
         : { C: [-3 / o.legMeters, 1.0, 0], d: [1, 0, 0], r: [0, 0, 1], f: 0.6 * H * (3 / o.legMeters) / 2.04 };
     }
+    const rollC = Math.cos(o.rollDeg * RAD), rollS = Math.sin(o.rollDeg * RAD);
     const project = (p) => {
       const rel = [p[0] - cam.C[0], p[1] - cam.C[1], p[2] - cam.C[2]];
       const depth = rel[0] * cam.d[0] + rel[2] * cam.d[2];
       const x = rel[0] * cam.r[0] + rel[2] * cam.r[2];
-      return [W / 2 + cam.f * x / depth, H * 0.5 - cam.f * rel[1] / depth, depth];
+      const dx = cam.f * x / depth, dy = -cam.f * rel[1] / depth;
+      return [W / 2 + dx * rollC - dy * rollS, H * 0.5 + dx * rollS + dy * rollC, depth];
     };
+    // What a calibration would mark in this picture: two spots on the floor on the walking line, a
+    // known distance apart, and something upright beside the walkway. As fractions of the picture.
+    const spot = (p) => { const q = project(p); return [q[0] / W, q[1] / H]; };
+    const apart = Math.min(3, Math.floor(passLen * o.legMeters)) / o.legMeters;      // 3 m where the walkway is long enough
+    const scene = side
+      ? { dist: { a: spot([passLen / 2 - apart / 2, 0, 0]), b: spot([passLen / 2 + apart / 2, 0, 0]), m: apart * o.legMeters }, up: { a: spot([passLen / 2 + 0.2 * apart, 2.2, -1.2]), b: spot([passLen / 2 + 0.2 * apart, 0, -1.2]) } }
+      : { dist: null, up: { a: spot([0, 2.2, -0.9]), b: spot([0, 0, -0.9]) } };
 
     // Build the timeline: pass, turn, pass, ...
     const stand = standingPose(g);
@@ -339,7 +349,7 @@
       trunkLeanMean: g.leanSide, trunkSwayRange: 2 * g.swaySide, pelvicTiltRange: 2 * g.pelvisDrop, stanceWidth: g.stepWidth,
       leanForward: g.leanForward,
     });
-    return { frames, width: W, height: H, fps: o.fps, truth, legMeters: o.legMeters };
+    return { frames, width: W, height: H, fps: o.fps, truth, legMeters: o.legMeters, scene };
   }
 
   return { simulate, DEFAULTS, BODY };

@@ -5,7 +5,9 @@ measures a patient's walk from a video file, from a camera connected to the comp
 phone used as a wireless camera, and it keeps each patient's sessions so that changes between
 visits can be followed.
 
-It is not a medical device, and it has not been validated against a gait laboratory.
+Gait Tracker is a tool and can make mistakes. It is not a medical device, and it has not been
+validated against a gait laboratory. Check its numbers against the video and your own judgement
+before relying on them. The page says so on every screen, and so does every file it saves.
 
 ## Using it
 
@@ -20,12 +22,29 @@ The first time a walk is measured, the page downloads its body-tracking software
 Landmarker) from public servers. The video is analysed in the browser and is not uploaded. The
 Filming guide and the Privacy section inside the page say more.
 
+## Calibrating the camera
+
+A camera only sees pixels. Calibration tells the page what they mean in the room, and each saved
+session records how it was calibrated. Do it once the camera stands where it will stay.
+
+- **Distance (side view):** put two marks on the floor on the line the patient walks along, measure
+  between them, press Calibrate and click each mark in the picture. Step length and walking speed
+  then come from that measured length instead of an estimate from the patient's height.
+- **Level (any view):** click the top and bottom of something that stands straight up, such as a
+  door frame. Lean and tilt angles are corrected for however far the picture is turned. A phone
+  used as the camera also shows how far off level it is, and the computer says so if the phone is
+  moved after calibrating.
+
+Calibration sets the scale and the level. It does not make the body tracking itself more exact, so
+the Tracking check still has to be read after every walk. Step timing, the differences between the
+legs and the knee and hip angles do not depend on it.
+
 ## What a walk leaves
 
 | File | What it is |
 |---|---|
 | `<code>_<date>_<time>.mp4` | The footage, as it was filmed |
-| `<code>_<date>_<time>_tracking.mp4` | The same footage with the skeleton, a bar under each foot on the ground, a key to the colours and a clock drawn on |
+| `<code>_<date>_<time>_tracking.mp4` | The same footage with the skeleton, a bar under each foot on the ground, the calibration marks, a key to the colours and a clock drawn on |
 | `<code>_<date>_<time>_data.xlsx` | An Excel workbook: a first sheet that looks like the results page, then sheets with every number |
 
 The History page has its own Excel download: one patient's progress between two visits, a chart of
@@ -45,7 +64,7 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 
 | File | Holds |
 |---|---|
-| `src/engine.js` | The gait analysis: foot contacts, timing, step length, joint angles, balance |
+| `src/engine.js` | The gait analysis: foot contacts, timing, step length, joint angles, balance, and the calibration arithmetic |
 | `src/synth.js` | A simulated walker, for the built-in examples and the tests |
 | `src/app-a.js` | Helpers, saved sessions, the pose model, reading a video frame by frame |
 | `src/app-b.js` | The skeleton drawn over the video, and the charts |
@@ -53,15 +72,16 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 | `src/progress.js` | What changed for a patient between two visits |
 | `src/xlsx.js` | A small writer for Excel workbooks |
 | `src/export.js` | The Excel workbooks, and the video with the tracking drawn on |
+| `src/calib.js` | Calibration: the marks on the picture, the panel, what is kept with a session; and the notice |
 | `src/app-c.js` | The three screens and what the buttons do |
 | `src/vendor-qr.js` | A QR code generator by someone else (see below), minified |
 | `src/template.html`, `src/styles.css` | The page itself and how it looks |
 
 ## Tests
 
-`test/` holds the checks used while the tool was built: the analysis on simulated walkers, the page
-in a headless browser, the phone link between two browser windows, the saved videos, and the Excel
-files.
+`test/` holds the checks used while the tool was built: the analysis and the calibration on
+simulated walkers with known answers, the page in a headless browser, the phone link between two
+browser windows, the saved videos, and the Excel files.
 
 The analysis checks run anywhere that has Node:
 

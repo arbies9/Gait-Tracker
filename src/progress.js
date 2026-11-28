@@ -82,9 +82,13 @@ function progressSection(mine, pickMetric) {
   const shown = (row, alt, v) => (row.better === 'even' ? withUnit(Math.abs(v), alt) : withUnit(v, alt));
   const sideWords = (row, alt, v) => (Math.abs(v) < 0.5 * Math.pow(10, -alt.d) ? 'the same on both sides' : row.side + ' the ' + sideName(v) + ' side');
 
+  // Metres per second from floor marks at one visit and from height at the other are not the same
+  // measurement. Speed is then compared in leg lengths, which needs no scale.
+  const scales = (v) => [...new Set(v.use.filter((x) => isNum((x.m || {}).speedMps)).map(scaleOf))];
+  const sa = scales(va), sb = scales(vb), mixedScale = sa.length > 0 && sb.length > 0 && (sa.length > 1 || sb.length > 1 || sa[0] !== sb[0]);
   const rows = [];
   for (const row of PROGRESS) {
-    const alt = row.alts.find((x) => isNum(visitValue(va, x.get)) && isNum(visitValue(vb, x.get)));
+    const alt = row.alts.find((x) => !(mixedScale && x.metric === 'speedMps') && isNum(visitValue(va, x.get)) && isNum(visitValue(vb, x.get)));
     if (!alt) continue;
     const a = visitValue(va, alt.get), b = visitValue(vb, alt.get);
     const series = visits.map((v) => ({ date: v.date, v: visitValue(v, alt.get) })).filter((p) => isNum(p.v));
@@ -109,6 +113,9 @@ function progressSection(mine, pickMetric) {
     el('strong', { text: count('better') + ' better, ' + count('worse') + ' worse, ' + count('same') + ' with no clear change' }),
     (other ? ', ' + other + ' changed without a better-or-worse reading' : '') + '. ' + niceDate(from, from.slice(0, 4) !== to.slice(0, 4)) + ' to ' + niceDate(to, true) + ', ' + span + ' apart.'));
   for (const v of [va, vb]) if (v.poor) wrap.append(el('p', { class: 'note', text: 'Tracking was poor at the ' + niceDate(v.date) + ' visit, so its numbers are less dependable.' }));
+  if (mixedScale && rows.some((r) => r.alt.metric === 'speed')) wrap.append(el('p', { class: 'note', text: 'Walking speed is compared in leg lengths here: these two visits were not scaled the same way (floor marks at one, the patient’s height at the other), so their metres per second do not compare.' }));
+  const levelled = (v) => v.use.some(levelOf), leans = rows.some((r) => r.alt.metric === 'leanFwd' || r.alt.metric === 'leanSide');
+  if (leans && levelled(va) !== levelled(vb)) wrap.append(el('p', { class: 'note', text: 'The camera’s level was checked at the ' + niceDate((levelled(va) ? va : vb).date) + ' visit and not at the ' + niceDate((levelled(va) ? vb : va).date) + ' visit, so a change in trunk lean may come partly from the camera.' }));
 
   wrap.append(el('div', { class: 'prows', role: 'list' }, rows.map((r) => {
     const { row, alt, a, b, read } = r, c = CALLS[read.call];

@@ -79,6 +79,7 @@ function blocksFrom(nodes) {
     const is = (sel) => n.matches(sel);
     if (is('section')) { out.push({ kind: 'section' }); [...n.children].forEach(walk); }
     else if (is('h2')) out.push({ kind: 'h2', text: text(n) });
+    else if (is('h3')) out.push({ kind: 'h3', text: text(n) });
     else if (is('p.callout')) out.push({ kind: 'callout', runs: runs(n) });
     else if (is('p.lede')) out.push({ kind: 'p', text: text(n) });
     else if (is('p.note')) out.push({ kind: 'note', text: text(n) });
@@ -150,6 +151,7 @@ function walkFacts(r) {
     ['Video file', video],
     ['Copy with tracking', (cap.tracked && cap.tracked.name) || ''],
     ['Measured from', how + (fps ? ', ' + Math.round(fps) + ' frames a second' : '')],
+    ['Calibration', calSummary(r, cap).title],
     ['Length measured', isNum(r.duration) ? r.duration.toFixed(1) + ' seconds' : ''],
     ['File made', niceDate(todayISO(), true) + ' at ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ', by Gait Tracker ' + E.VERSION],
   ].filter((x) => x[1]);
@@ -187,6 +189,9 @@ function writeReport(sh, o) {
 
   line('Gait Tracker', { sz: 18, b: true, v: 'bottom' }, 28);
   line(o.sub, { color: FILE.muted, v: 'top' }, 16);
+  gap(6);
+  // The same line every screen carries, where nobody can miss it.
+  { const cut = NOTICE.indexOf('. ') + 1; line({ rich: [{ text: NOTICE.slice(0, cut), b: true }, { text: NOTICE.slice(cut), color: FILE.ink2 }] }, { color: FILE.ink2, wrap: true, v: 'top', indent: 1, left: { c: FILE.ink, w: 'medium' } }); }
   gap(6);
   line(o.factsTitle, H2, 26);
   for (const [k, v] of facts) tall(Math.max(16, put(k, { color: FILE.ink2, v: 'top' }, 0, 1), put(v, { wrap: true, v: 'top' }, 2, COLS - 1)));
@@ -349,17 +354,28 @@ function numbersSheet(wb, r, L) {
   fact('Height', 'cm', parseFloat(f.heightCm) || null, { fmt: '0' });
   fact('Note', '', f.note.trim());
   fact('Tracking check', '', { good: 'Good', warn: 'Usable, with cautions', bad: 'Not enough to rely on' }[verdict(r)]);
+  const cal = calSummary(r, S.capture), kept = calSaved(r, S.capture), sc = r.scale || {};
+  fact('Calibration', '', cal.title);
+  fact('Distance between the floor marks', 'm', kept.dist, { fmt: '0.00' });
+  fact('Leg length by the floor marks (hip to ankle)', 'cm', sc.legByMarks ? 100 * sc.legByMarks : null, { fmt: '0' });
+  fact('Leg length suggested by the height', 'cm', sc.legByHeight ? 100 * sc.legByHeight : null, { fmt: '0' });
+  fact('Slope of the line between the floor marks', '°', kept.slant, { fmt: '0.0' });
+  fact(kept.how === 'sensor' ? 'Off level, by the phone’s sensor' : 'Picture off level, by the upright marked', '°', isNum(kept.roll) ? Math.abs(kept.roll) : null, { fmt: '0.0' });
+  if (kept.tilt) fact('Phone pointing up (+) or down (−)', '°', kept.tilt[1], { fmt: '0' });
   fact('Frames analysed', 'per second', q.fps, { fmt: '0.0' });
   fact('Body found in the frames', '%', q.poseFoundPct, { fmt: '0.0' });
   if (q.legVisibility) { fact(L.A + ' leg in clear view', '%', 100 * q.legVisibility[L.a], { fmt: '0' }); fact(L.B + ' leg in clear view', '%', 100 * q.legVisibility[L.b], { fmt: '0' }); }
   fact('Stretches of walking found', '', q.passes, { fmt: '0' });
   fact('Length measured', 's', r.duration, { fmt: '0.0' });
   (q.flags || []).forEach((x) => fact(x.level === 'info' ? 'Remark' : 'Caution', '', x.text));
+  cal.lines.forEach((x) => fact('Calibration', '', x));
   n++;
   const note = (text) => { sh.row(n, [text], SMALL); n++; };
   if (t) note('Difference between the legs: the ' + (L.sided ? 'prosthetic' : 'left') + ' side minus the ' + (L.sided ? 'intact' : 'right') + ' side, as a percentage of the average of the two. Zero means the legs are equal.');
-  if ((t && l.stepLengthM) || (b && isNum(b.stanceWidthCm))) note('Lengths in centimetres and metres are scaled from the height entered (' + parseFloat(f.heightCm) + ' cm), taking the leg as ' + (100 * E.LEG_TO_HEIGHT).toFixed(1) + '% of height. They are approximate.');
+  if (t && l.stepLengthM && l.scale === 'marks') note('Lengths in centimetres and metres, and speed in metres per second, are scaled from the floor marks, ' + distWords(S.capture.cal.dist) + ' apart.');
+  else if ((t && l.stepLengthM) || (b && isNum(b.stanceWidthCm))) note('Lengths in centimetres and metres are scaled from the height entered (' + parseFloat(f.heightCm) + ' cm), taking the leg as ' + (100 * E.LEG_TO_HEIGHT).toFixed(1) + '% of height. They are approximate.');
   note('Measured from video by Gait Tracker ' + E.VERSION + '. Not validated against a gait laboratory, and not a medical device.');
+  note(NOTICE);
 }
 
 function contactsSheet(wb, r, L) {
@@ -440,6 +456,8 @@ function positionsSheet(wb) {
 
 /* In a page footer, & and " start codes (page number, typeface). A patient code is only a label there, so both are left out. */
 const footerText = (text) => String(text).replace(/[&"]/g, '').replace(/\s+/g, ' ').trim();
+/** What is printed at the foot of every page: whose file it is, the notice on a second line, and the page number. */
+const pageFooter = (who) => '&L&"Arial,Regular"&8' + who + '\n' + NOTICE_BRIEF + '&R&"Arial,Regular"&8Page &P of &N';
 
 /** The walk on screen as an Excel workbook. */
 async function walkWorkbook() {
@@ -455,9 +473,10 @@ async function walkWorkbook() {
       if (b.kind === 'chart' && b.chart) b.pic = await chartPng(b.chart, 864, box);
       if (b.kind === 'meters') for (const m of b.rows) m.pic = await barPng(m.pct, 412, 6);
     }
-    const wb = Xlsx.workbook({ title: 'Gait Tracker: ' + (S.form.patient.trim() || 'walk') + ', ' + niceDate(S.form.date, true), creator: 'Gait Tracker' });
     const who = footerText([S.form.patient.trim(), niceDate(S.form.date, true)].filter(Boolean).join(', '));
-    const report = wb.sheet('Report', { gridlines: false, scale: 75, footer: '&L&"Arial,Regular"&8Gait Tracker' + (who ? ', ' + who : '') + '&R&"Arial,Regular"&8Page &P of &N' });
+    const footer = pageFooter('Gait Tracker' + (who ? ', ' + who : ''));
+    const wb = Xlsx.workbook({ title: 'Gait Tracker: ' + (S.form.patient.trim() || 'walk') + ', ' + niceDate(S.form.date, true), creator: 'Gait Tracker', footer });
+    const report = wb.sheet('Report', { gridlines: false, scale: 75, footer });
     const others = [];
     numbersSheet(wb, r, L);
     others.push(['Numbers', 'Every measure as a number, for each leg and for the whole walk, with the difference between the legs worked out by a formula.']);
@@ -482,15 +501,18 @@ const SESSION_COLS = [
 const excelDay = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 25569 : null; };
 function sessionsSheet(wb, list) {
   const sh = wb.sheet('Sessions', {}), cols = SESSION_COLS.flatMap((c) => (c[3] ? [[c[0] + 'L', c[1] + ', left leg', c[2]], [c[0] + 'R', c[1] + ', right leg', c[2]]] : [c]));
-  sh.width(0, 0, 100).width(1, 1, 90).width(2, 5, 84).width(6, 7, 170).width(8, 8 + cols.length, 92).freeze(1);
-  sh.row(0, ['Patient code', 'Session date', 'Camera view', 'Prosthetic side', 'Height (cm)', 'Tracking', 'Note', 'Footage file'].concat(cols.map((c) => c[1])), HEAD).height(0, 56);
-  const specs = [null, { fmt: 'd mmm yyyy', h: 'left' }, null, null, { fmt: '0', h: 'right' }, null, null, { color: FILE.ink2 }].concat(cols.map((c) => ({ fmt: c[2], h: 'right' })));
+  sh.width(0, 0, 100).width(1, 1, 90).width(2, 5, 84).width(6, 7, 170).width(8, 8, 130).width(9, 11, 96).width(12, 12 + cols.length, 92).freeze(1);
+  sh.row(0, ['Patient code', 'Session date', 'Camera view', 'Prosthetic side', 'Height (cm)', 'Tracking', 'Note', 'Footage file', 'Calibration', 'Distance between the floor marks (m)', 'Camera off level (°)', 'Lengths scaled from'].concat(cols.map((c) => c[1])), HEAD).height(0, 56);
+  const specs = [null, { fmt: 'd mmm yyyy', h: 'left' }, null, null, { fmt: '0', h: 'right' }, null, null, { color: FILE.ink2 }, null, { fmt: '0.00', h: 'right' }, { fmt: '0.0', h: 'right' }, null].concat(cols.map((c) => ({ fmt: c[2], h: 'right' })));
   list.forEach((x, i) => {
-    const m = x.m || {};
+    const m = x.m || {}, c = x.cal || {};
     sh.row(i + 1, [x.patient, excelDay(x.date), x.view === 'side' ? 'Side' : 'Front or back', { left: 'Left', right: 'Right', both: 'Both', none: 'None' }[x.side] || '', x.heightCm || null,
-      x.q ? { good: 'Good', warn: 'With cautions', bad: 'Poor' }[x.q.level] || '' : '', x.note || '', x.video || ''].concat(cols.map((c) => (isNum(m[c[0]]) ? m[c[0]] : null))), specs);
+      x.q ? { good: 'Good', warn: 'With cautions', bad: 'Poor' }[x.q.level] || '' : '', x.note || '', x.video || '',
+      calWords(x), isNum(c.dist) ? c.dist : null, isNum(c.roll) ? Math.abs(c.roll) : null, { marks: 'Floor marks', height: 'Height', none: 'Nothing: leg lengths only' }[scaleOf(x)]].concat(cols.map((c2) => (isNum(m[c2[0]]) ? m[c2[0]] : null))), specs);
   });
   sh.row(list.length + 2, ['One row for each saved session. Left and right are the walker’s own legs; the Prosthetic side column says which one is the prosthesis. Empty cells were not measured in that session.'], SMALL);
+  sh.row(list.length + 3, ['Camera off level: read from an upright marked in the picture (and then corrected for), or from a phone’s own sensor. Sessions saved before calibration was added show None.'], SMALL);
+  sh.row(list.length + 4, [NOTICE], SMALL);
 }
 /** The History page for one patient as an Excel workbook: the progress between the two visits picked on the page, every measure over time, and every saved number. */
 async function historyWorkbook(patient) {
@@ -516,8 +538,9 @@ async function historyWorkbook(patient) {
       ['Saved sessions', mine.length + (mine.length === 1 ? ' session' : ' sessions') + ' on ' + visits.length + (visits.length === 1 ? ' visit' : ' visits') + ', ' + niceDate(mine[0].date, true) + (visits.length > 1 ? ' to ' + niceDate(last.date, true) : '')],
       ['File made', niceDate(todayISO(), true) + ' at ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ', by Gait Tracker ' + E.VERSION],
     ].filter((x) => x[1]);
-    const wb = Xlsx.workbook({ title: 'Gait Tracker: history for ' + patient, creator: 'Gait Tracker' });
-    const report = wb.sheet('Progress', { gridlines: false, scale: 75, footer: '&L&"Arial,Regular"&8Gait Tracker, history for ' + footerText(patient) + '&R&"Arial,Regular"&8Page &P of &N' });
+    const footer = pageFooter('Gait Tracker, history for ' + footerText(patient));
+    const wb = Xlsx.workbook({ title: 'Gait Tracker: history for ' + patient, creator: 'Gait Tracker', footer });
+    const report = wb.sheet('Progress', { gridlines: false, scale: 75, footer });
     sessionsSheet(wb, all);
     writeReport(report, { sub: 'History of saved sessions, for prosthetics follow-up', factsTitle: 'Patient', facts, blocks,
       othersTitle: 'The other sheet in this workbook', othersIntro: 'The charts above are pictures. The numbers behind them are on the second sheet as ordinary cells.',
@@ -529,8 +552,10 @@ async function historyWorkbook(patient) {
 /* ------------------------------------------------------------------ the footage with the tracking drawn on */
 /**
  * Play the video once at its own speed and record a second video of it with the tracking on top:
- * the skeleton, the bar under each foot on the ground, and a strip below the picture saying what
- * the colours mean, with a running clock. Returns the new video, or null if it could not be made.
+ * the skeleton, the bar under each foot on the ground, the calibration marks, and a strip below the
+ * picture saying what the colours mean, with a running clock. A second line in the strip carries
+ * the notice that the tool can make mistakes, and how the walk was calibrated: a video travels
+ * further than the page it came from. Returns the new video, or null if it could not be made.
  */
 async function burnVideo(v, canvas, o) {
   const cap = S.capture, D = v.duration, signal = o.signal;
@@ -554,12 +579,25 @@ async function burnVideo(v, canvas, o) {
     return need <= OW;
   };
   while (!fits() && font > 9) font -= 1;
-  const SH = even(font * 2.5);
+  // The second line: the notice on the left and, if there is room, how the walk was calibrated on the right.
+  const calWord = S.result && S.result.ok ? calSummary(S.result, cap).title : '';
+  let font2 = Math.max(9, Math.round(font * 0.78)), notice = NOTICE_VIDEO, withCal = !!calWord;
+  const fits2 = () => { ctx0.font = '400 ' + font2 + 'px Arial, Helvetica, sans-serif'; return ctx0.measureText(notice).width + (withCal ? ctx0.measureText(calWord).width + font2 * 2 : 0) + font * 1.6 <= OW; };
+  if (!fits2()) withCal = false;
+  while (!fits2() && font2 > 8) font2 -= 1;
+  if (!fits2()) notice = NOTICE_BRIEF;
+  const ROW1 = font * 2.2, ROW2 = font2 * 2.1;
+  const SH = even(ROW1 + ROW2);
   canvas.width = OW; canvas.height = PH + SH;
   const strip = (t) => {
     ctx.fillStyle = '#16191c'; ctx.fillRect(0, PH, OW, SH);
-    ctx.font = '600 ' + font + 'px Arial, Helvetica, sans-serif'; ctx.textBaseline = 'middle'; ctx.lineCap = 'round';
-    const mid = PH + SH / 2;
+    ctx.textBaseline = 'middle'; ctx.lineCap = 'round';
+    ctx.font = '400 ' + font2 + 'px Arial, Helvetica, sans-serif'; ctx.fillStyle = '#aab1b7';
+    const low = PH + ROW1 + ROW2 / 2 - font2 * 0.15;
+    ctx.textAlign = 'left'; ctx.fillText(notice, font * 0.8, low);
+    if (withCal) { ctx.textAlign = 'right'; ctx.fillText(calWord, OW - font * 0.8, low); }
+    ctx.font = '600 ' + font + 'px Arial, Helvetica, sans-serif';
+    const mid = PH + ROW1 / 2 + font * 0.1;
     let x = font * 0.8;
     for (const [color, text] of words) {
       if (color) { ctx.strokeStyle = color; ctx.lineWidth = font * 0.3; ctx.beginPath(); ctx.moveTo(x + font * 0.15, mid); ctx.lineTo(x + font * 1.05, mid); ctx.stroke(); }
@@ -580,6 +618,7 @@ async function burnVideo(v, canvas, o) {
   const frame = (t) => {
     ctx.drawImage(v, 0, 0, OW, PH);
     ctx.save(); ctx.scale(OW / cap.W, PH / cap.H);
+    drawMarks(ctx, cap.cal, cap.W, cap.H, lw);
     Replay.draw(ctx, t, { lw, colors: cols, limbs: L });
     ctx.restore();
     strip(t);

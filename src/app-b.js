@@ -423,9 +423,14 @@ function trendChart(sessions, metric) {
   const leanNote = metric.lean ? (L0.sided ? ' Positive is toward the prosthetic side.' : ' Positive is toward the left.')
     : metric.signed ? ' Zero means the two legs are equal; above zero is larger on the ' + (L0.sided ? 'prosthetic' : 'left') + ' side.' : '';
   const noted = pts.some((p) => p.s.note);
+  // Where a measure depends on calibration and only some sessions had it, the others are drawn hollow.
+  const calibrated = (s) => (metric.needs === 'scale' ? scaleOf(s) === 'marks' : metric.needs === 'level' ? levelOf(s) : true);
+  for (const p of pts) p.plain = !calibrated(p.s);
+  const mixed = pts.some((p) => p.plain) && pts.some((p) => !p.plain);
+  const calNote = !mixed ? '' : metric.needs === 'scale' ? ' Hollow dots are sessions scaled from the patient’s height, not from floor marks; the two do not compare exactly.' : ' Hollow dots are sessions where the camera’s level was not checked.';
   return chartFigure({
     title: metric.label + ' over time',
-    sub: (pts.length === 1 ? 'One session so far. Save another to see a trend.' : pts.length + ' sessions, ' + niceDate(pts[0].s.date, true) + ' to ' + niceDate(pts[pts.length - 1].s.date, true) + '.') + leanNote + (noted ? ' Dashed lines mark sessions saved with a note.' : ''),
+    sub: (pts.length === 1 ? 'One session so far. Save another to see a trend.' : pts.length + ' sessions, ' + niceDate(pts[0].s.date, true) + ' to ' + niceDate(pts[pts.length - 1].s.date, true) + '.') + leanNote + (noted ? ' Dashed lines mark sessions saved with a note.' : '') + calNote,
     legend: metric.sided ? names.map((n, i) => ({ name: n + ' side', color: colors[i] })) : null,
     draw(plot, w, tip) {
       const H = 268, m = { l: 44, r: 54, t: 36, b: 34 };
@@ -458,7 +463,7 @@ function trendChart(sessions, metric) {
         const ok = pts.filter((p) => isNum(p.v[si]));
         if (!ok.length) return;
         svg.append(sv('path', { d: ok.map((p, i) => (i ? 'L' : 'M') + x(p.day).toFixed(1) + ',' + y(p.v[si]).toFixed(1)).join(''), fill: 'none', stroke: colors[si], 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
-        for (const p of ok) svg.append(sv('circle', { cx: x(p.day), cy: y(p.v[si]), r: 4.5, fill: colors[si], stroke: 'var(--paper)', 'stroke-width': 2 }));
+        for (const p of ok) svg.append(mixed && p.plain ? sv('circle', { cx: x(p.day), cy: y(p.v[si]), r: 4, fill: 'var(--paper)', stroke: colors[si], 'stroke-width': 2 }) : sv('circle', { cx: x(p.day), cy: y(p.v[si]), r: 4.5, fill: colors[si], stroke: 'var(--paper)', 'stroke-width': 2 }));
       });
       // Label the latest value of each line; keep two labels from overlapping.
       const ends = names.map((nm, si) => { const ok = pts.filter((p) => isNum(p.v[si])); const p = ok[ok.length - 1]; return p ? { yy: y(p.v[si]), xx: x(p.day), text: p.v[si].toFixed(metric.d) } : null; }).filter(Boolean);
