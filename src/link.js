@@ -7,6 +7,9 @@
 const SIGNAL = Object.assign({ host: '0.peerjs.com', port: 443, path: '/', key: 'peerjs', secure: true }, CONFIG.signal || {});
 const ICE_SERVERS = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const STATION_KEY = 'gait-tracker/station';
+/* The desktop app is not on a web address of its own, and a phone can only open a web address. It
+   names the web copy of this page (CONFIG.phonePage, an https address) for phones to open instead. */
+const PHONE_PAGE = typeof CONFIG.phonePage === 'string' && /^https:\/\/[^\s#]+$/.test(CONFIG.phonePage) ? CONFIG.phonePage : '';
 const LINK_TIMES = Object.assign({ retry: 3000, giveUp: 3 * 60000, standby: 2 * 3600000 }, CONFIG.linkTimes || {});
 const RETRY_MS = LINK_TIMES.retry;        // phone: pause between attempts to reach the computer
 const GIVE_UP_MS = LINK_TIMES.giveUp;     // phone: stop trying after this long without the computer
@@ -89,7 +92,7 @@ function rememberPhone(card, phone) { card.phone = phone; try { sessionStorage.s
 const Link = {
   /** Why a phone cannot be used as the camera from here, or '' if it can. */
   blocker() {
-    if (!/^https?:$/.test(location.protocol)) return 'file';
+    if (!PHONE_PAGE && !/^https?:$/.test(location.protocol)) return 'file';
     if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined') return 'unsupported';
     if (!window.isSecureContext || !window.crypto || !crypto.subtle) return 'insecure';
     return '';
@@ -108,7 +111,7 @@ const Link = {
     const card = stationCard(renew);
     let pc = null, peer = '', sid = '', early = [], ready = false, poll = 0, done = false, ring = 0;
     let chan = null, inbound = null;      // the side channel to the phone, and a recording on its way in
-    const url = location.href.split('#')[0] + '#cam=' + card.id + '.' + card.secret;
+    const url = (PHONE_PAGE || location.href.split('#')[0]) + '#cam=' + card.id + '.' + card.secret;
     // What the phone says on the side channel: whether it is recording, then the recording itself in pieces.
     const fromPhone = (data) => {
       if (typeof data !== 'string') {

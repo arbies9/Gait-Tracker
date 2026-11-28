@@ -173,20 +173,21 @@
       <div>
         <h3 style="margin-top:18px">A camera connected to this computer</h3>
         <ol class="steps">
-          <li>Plug in a USB camera, or set a phone up as this computer's webcam if your phone and computer offer that.</li>
+          <li>Plug in a USB camera. On a Mac, an iPhone signed in to the same Apple account can be the camera with nothing to plug in or scan: bring it near and it appears under Camera by its name. Turn off Center Stage and the other video effects on the Mac first, because they move and reframe the picture.</li>
           <li>Press Live camera, then pick it under Camera. The choice is remembered for next time.</li>
           <li>Place it as in the filming steps above and watch the Body readout: it says when the feet or head are cut off or the patient is too far away.</li>
           <li>Press Calibrate once the camera stands where it will stay. The calibration is remembered for twelve hours, so closing the camera does not lose it. Do it again if the camera moves.</li>
           <li>Press Start recording, have the patient walk, then press Stop and measure. The camera stays connected for the next walk.</li>
-          <li>The walk is also recorded as a video. With the box under Camera ticked, it is saved to this computer's downloads folder, named with the patient code, the date and the time. If the browser asks whether this page may download several files, allow it.</li>
+          <li>The walk is also recorded as a video. With the box under Camera ticked, it is saved to this computer's downloads folder, named with the patient code, the date and the time.<span data-web-only> If the browser asks whether this page may download several files, allow it.</span></li>
           <li>With the second box ticked, the page then measures the walk again from that footage and saves a second video with the tracking drawn on it. That takes about twice as long as the walk did. Press Stop to skip it; the copy can still be made later.</li>
         </ol>
       </div>
       <div>
         <h3 style="margin-top:18px">A phone, over Wi-Fi</h3>
         <ol class="steps">
-          <li>Open this page from a web address (https) on the computer. The phone has to open the same page, so a copy saved as a file on the computer will not do.</li>
-          <li>Press Phone as camera and scan the code with the phone. On the phone, press Start the camera, and allow motion sensing if the phone asks: that is how it shows whether it is level.</li>
+          <li data-web-only>Open this page from a web address (https) on the computer. The phone has to open the same page, so a copy saved as a file on the computer will not do.</li>
+          <li data-desktop-only>Nothing is installed on the phone. The code opens a camera page in the phone's browser, so the phone and this computer both need the internet to find each other.</li>
+          <li>Press Phone as camera, then open the Camera app on the phone and point it at the code. Tap the link, tap Start the camera, and allow motion sensing if the phone asks: that is how it shows whether it is level.</li>
           <li>Put both devices on the same Wi-Fi network. Guest networks often stop devices from reaching each other.</li>
           <li>Set the phone straight until the line on its screen reads level, then press Calibrate on the computer. If the phone is moved afterwards, the computer says so.</li>
           <li>Keep the phone's screen on and this tab in front while measuring. The phone stays paired until this tab is closed.</li>
@@ -257,8 +258,9 @@
 
   <section class="section">
     <h2>Privacy</h2>
-    <p class="lede">The video is analysed in this browser and is not sent anywhere. The first time you measure a walk, the page downloads its body-tracking software (Google's MediaPipe) from public servers; no video or patient information goes to them.</p>
-    <p class="lede">While it runs, that software sends Google statistics about its own use: that it ran, on what kind of device, and how fast. It does not send the video, pictures, joint positions or anything about the patient. Google describes this in its <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" rel="noopener">MediaPipe privacy notice</a>, which asks whoever runs a tool like this to tell its users.</p>
+    <p class="lede" data-web-only>The video is analysed in this browser and is not sent anywhere. The first time you measure a walk, the page downloads its body-tracking software (Google's MediaPipe) from public servers; no video or patient information goes to them.</p>
+    <p class="lede" data-desktop-only>The video is analysed on this computer and is not sent anywhere. The body-tracking software (Google's MediaPipe) is part of this app, so measuring a walk needs no internet connection.</p>
+    <p class="lede">While it runs and the computer is online, that software sends Google statistics about its own use: that it ran, on what kind of device, and how fast. It does not send the video, pictures, joint positions or anything about the patient. Google describes this in its <a href="https://developers.google.com/edge/mediapipe/solutions/privacy" rel="noopener">MediaPipe privacy notice</a>, which asks whoever runs a tool like this to tell its users.</p>
     <p class="lede">A live walk is recorded as a video in this page while it is measured. The footage is saved only to this computer, as an ordinary video file in the downloads folder, when the box under Camera is ticked or you press Save the footage. Otherwise it is dropped when the next walk starts. It shows the patient, so keep the files the way your clinic keeps patient records.</p>
     <p class="lede">The copy with the tracking drawn on and the Excel workbook are made in this browser too, and are saved only to this computer. The copy shows the patient, and both carry the patient code, so keep them the same way.</p>
     <p class="lede">With a phone as a wireless camera, the picture and the phone's recording of the walk travel straight from the phone to this computer over an encrypted link. The phone does not keep the recording. To find each other, the two devices pass a few set-up messages through a public pairing service and look up their network addresses on public servers. Those messages are sealed with a key that only the code on this screen carries, so the pairing service cannot read them, and it never receives the picture.</p>

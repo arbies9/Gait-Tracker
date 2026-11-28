@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The figure the tracking draws on a walker: white trunk, one leg blue and one orange, a bar under the foot on the ground. -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#16191c"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M530 318 L500 560" stroke="#f2f2ee" stroke-width="46"/>
+    <path d="M524 350 L628 470 L690 440" stroke="#f2f2ee" stroke-width="34"/>
+    <path d="M500 560 L402 690 L330 800 L286 796" stroke="#2a78d6" stroke-width="46"/>
+    <path d="M500 560 L600 676 L640 812 L706 812" stroke="#eb6834" stroke-width="46"/>
+    <path d="M590 868 L744 868" stroke="#eb6834" stroke-width="40"/>
+  </g>
+  <circle cx="548" cy="232" r="62" fill="#f2f2ee"/>
+  <g fill="#f2f2ee" stroke="#16191c" stroke-width="8">
+    <circle cx="500" cy="560" r="22"/><circle cx="402" cy="690" r="20"/><circle cx="600" cy="676" r="20"/><circle cx="330" cy="800" r="18"/><circle cx="640" cy="812" r="18"/>
+  </g>
+</svg>

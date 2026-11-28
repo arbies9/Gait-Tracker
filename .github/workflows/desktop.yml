@@ -1,0 +1,149 @@
+name: Desktop app
+
+# Builds Gait Tracker as a desktop app: an installer for Windows and a disk image for Mac.
+# Each one is built on GitHub's own Windows or Mac machine, and the packaged app is then started
+# there and made to test itself (desktop/self-test.mjs) before anything is kept.
+#
+# A pull request that touches the app only builds and tests. A push to main also publishes:
+#  - the two files, as a release named after the version in desktop/package.json;
+#  - the page itself, to the gh-pages branch, which GitHub Pages serves as the web version. That
+#    is the page a phone opens when it is used as a wireless camera, for the web version and the
+#    desktop app alike.
+
+on:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'build.mjs', 'index.html', '.github/workflows/desktop.yml']
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'src/**', 'build.mjs', 'index.html', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web page
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the page from its source
+        run: node build.mjs
+      - name: Put the page online
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site
+          cp index.html site/index.html
+          touch site/.nojekyll
+          cd site
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Gait Tracker web page, built from ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, flag: --win }
+          - { name: Mac, os: macos-latest, flag: --mac }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build the page from its source
+        run: node build.mjs
+
+      - name: Install the build tools
+        working-directory: desktop
+        run: npm ci
+
+      - name: Gather the page and the tracking engine
+        working-directory: desktop
+        run: npm run prepare-app
+
+      - name: Build the app
+        working-directory: desktop
+        # The Mac app is signed "ad hoc": no certificate and no secret is involved, so it is signed
+        # the same way in a pull request as on main, and the checks below see what will be published.
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: npm run dist -- ${{ matrix.flag }}
+
+      - name: Start the packaged app and have it test itself
+        working-directory: desktop
+        run: node self-test.mjs
+
+      # The file people download is the installer, so that is tried too: installed the way a user
+      # would install it, and the installed app is made to test itself.
+      - name: Install it on Windows and test the installed app
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/Gait-Tracker-Setup-*.exe).FullName
+          # Wait for the installer itself, not for anything it starts.
+          $run = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          if (-not $run.WaitForExit(180000)) { Write-Output "::error title=Windows installer::The installer was still running after three minutes"; exit 1 }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\gait-tracker\Gait Tracker.exe'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $app)) {
+            Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            Write-Output "::error title=Windows installer::The installer ran but the app is not at $app"
+            exit 1
+          }
+          Start-Sleep -Seconds 3
+          Get-Process 'Gait Tracker' -ErrorAction SilentlyContinue | Stop-Process -Force
+          $shortcut = Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Gait Tracker.lnk')
+          Write-Output "::notice title=Windows installer::Installed to $app. Desktop shortcut: $shortcut. Installer size: $([math]::Round((Get-Item $setup).Length / 1MB)) MB."
+          node self-test.mjs "--app=$app"
+
+      - name: Open the disk image on the Mac and test the app inside it
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          dmg=$(ls dist/Gait-Tracker-*-mac.dmg)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint /tmp/gt-dmg
+          mkdir -p /tmp/gt-app
+          ditto "/tmp/gt-dmg/Gait Tracker.app" "/tmp/gt-app/Gait Tracker.app"
+          hdiutil detach /tmp/gt-dmg
+          bin="/tmp/gt-app/Gait Tracker.app/Contents/MacOS/Gait Tracker"
+          codesign --verify --deep --strict --verbose=2 "/tmp/gt-app/Gait Tracker.app"
+          echo "::notice title=Mac disk image::Holds an app for $(lipo -archs "$bin"), signed: $(codesign -dv "/tmp/gt-app/Gait Tracker.app" 2>&1 | grep -E 'Signature|flags' | tr '\n' ' '). Disk image size: $(( $(stat -f%z "$dmg") / 1048576 )) MB."
+          node self-test.mjs "--app=$bin"
+          # The same app holds an Intel program too. Try it through Rosetta where this machine has it.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then node self-test.mjs "--app=$bin" --intel; else echo "::notice title=Mac disk image::This machine has no Rosetta, so the Intel half was not run."; fi
+
+      - name: List what was built
+        working-directory: desktop
+        run: ls -la dist
+
+      - name: Publish on the Releases page
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          sed "s/{version}/$version/g" RELEASE-NOTES.md > notes.md
+          # Both machines get here; whichever is first makes the release, the other finds it there.
+          gh release create "$tag" --title "Gait Tracker $version" --notes-file notes.md --target "$GITHUB_SHA" || gh release view "$tag" > /dev/null
+          files=(dist/Gait-Tracker-*.exe dist/Gait-Tracker-*.dmg)
+          gh release upload "$tag" "${files[@]}" --clobber

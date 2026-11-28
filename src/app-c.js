@@ -146,7 +146,15 @@ function compute() {
 }
 function explain(err) {
   const msg = String((err && err.message) || err || '');
+  // Without WebGL the tracking engine cannot start at all, and its own error says nothing useful.
+  let webgl = false;
+  try { const c = document.createElement('canvas'); webgl = !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { webgl = false; }
+  if (!webgl || /activeTexture|kGpuService|WebGL/i.test(msg)) {
+    return CONFIG.desktop ? 'The body tracking could not start because this computer’s graphics are not available to the app. Update the graphics driver, or try another computer.'
+      : 'The body tracking could not start because this browser has no graphics acceleration (WebGL). Turn on “Use graphics acceleration when available” in the browser’s settings and restart it, or try another browser or computer.';
+  }
   if (/import|fetch|module|network|load|HTTP|Failed/i.test(msg)) {
+    if (CONFIG.desktop) return 'The tracking engine inside this app could not be started. Close Gait Tracker and open it again; if that does not help, install it again.';
     return 'The tracking engine could not be downloaded. Check the internet connection. If this page is open inside an app preview (a chat app or a mail attachment viewer), save the file and open it in a browser such as Chrome, Edge, Safari or Firefox instead.';
   }
   return 'Something went wrong while tracking: ' + msg.slice(0, 160);
@@ -340,6 +348,9 @@ const PAIR_BLOCKED = {
   insecure: ['This address is not secure',
     'Phones only allow camera use on https addresses, and this page is open on a plain http one. Open it from an https address to use a phone as the camera.'],
   unsupported: ['This browser cannot make a direct video link', 'Try a current version of Chrome, Edge, Safari or Firefox.'],
+  nopage: ['The camera page for phones is not online',
+    'A phone joins by opening a web page in its browser, and that page was not found at ' + PHONE_PAGE + '. It may not have been published yet.',
+    'A camera connected to this computer needs none of that: choose it under Camera. On a Mac, an iPhone signed in to the same Apple account appears there too.'],
 };
 const PAIR_WORDS = {
   opening: 'Reaching the pairing service…',
@@ -355,7 +366,7 @@ const PAIR_WORDS = {
   left: 'The phone stopped sending. Press Start the camera on the phone, or scan the code again.',
 };
 function renderPair() {
-  const p = cam.pair, box = ui.pair, blocked = PAIR_BLOCKED[p.state];
+  const p = cam.pair, box = ui.pair, blocked = PAIR_BLOCKED[p.nopage ? 'nopage' : p.state];
   if (blocked) {
     delete box.dataset.url;
     box.replaceChildren(el('div', { class: 'pair-text' }, el('h3', { text: blocked[0] }), blocked.slice(1).map((t) => el('p', { text: t }))));
@@ -369,14 +380,14 @@ function renderPair() {
       el('div', { class: 'pair-text' },
         el('h3', { text: 'Use a phone as the camera' }),
         el('ol', {},
-          el('li', { text: 'Point the phone’s camera at the code and open the link.' }),
-          el('li', { text: 'Press Start the camera and allow camera use.' }),
+          el('li', { text: 'Open the Camera app on the phone, point it at this code and tap the link that appears.' }),
+          el('li', { text: 'On the phone, tap Start the camera and allow camera use.' }),
           el('li', { text: 'Stand the phone at hip height, side-on to the walkway.' })),
         el('p', { class: 'pair-status', id: 'pair-status', role: 'status' }),
         el('div', { class: 'pair-more' },
           el('button', { class: 'btn small', type: 'button', text: 'Copy the link', on: { click: copy } }),
           el('button', { class: 'btn quiet small', type: 'button', text: 'New code', on: { click: () => openPhone(true) } })),
-        el('p', { text: 'Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this tab is closed.' })));
+        el('p', { text: 'Nothing is installed on the phone: the link opens a camera page in its browser. Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this ' + (CONFIG.desktop ? 'window' : 'tab') + ' is closed.' })));
   }
   $('#pair-status').textContent = PAIR_WORDS[p.state] || '';
 }
@@ -409,6 +420,11 @@ function openPhone(renew) {
       clip: (c) => { if (pendingClip && pendingClip.id === c.id) pendingClip.done(c.blob); },
     }, renew === true);
     me.pair.url = me.link.url;
+    // The desktop app sends phones to a web page. If that page is not there, say so instead of showing a code that leads nowhere.
+    if (PHONE_PAGE) fetch(PHONE_PAGE, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : ''), () => null).then((text) => {
+      if (text === null || /Gait Tracker/.test(text) || cam !== me || me.mode !== 'pair') return;       // null: no answer at all; the pairing status covers being offline
+      me.pair.nopage = true; renderStage();
+    });
     Pose.ensure(() => {}).catch(() => {});   // fetch the tracking engine while the phone is being set up
   }
   renderStage(); renderResults();
@@ -1175,6 +1191,8 @@ function go(tab) {
   window.scrollTo(0, 0);
 }
 function init() {
+  // The page and the desktop app share one file; a few sentences are true of only one of them.
+  document.querySelectorAll(CONFIG.desktop ? '[data-web-only]' : '[data-desktop-only]').forEach((n) => n.remove());
   // A phone that scanned the computer's code opens this page as a camera, not as the app.
   const phone = Link.parse(location.hash);
   if (phone) { initPhone(phone); return; }
