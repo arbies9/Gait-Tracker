@@ -6,7 +6,8 @@
 <title>Gait Tracker: walking analysis from video or a live camera</title>
 <style>
 /* Gait Tracker. Two materials: a carbon "stage" for the video, paper for the report.
-   Colour is reserved for data: blue = first limb (prosthetic or left), orange = second (intact or right). */
+   Colour is reserved for data: blue = first limb (prosthetic or left), orange = second (intact or right).
+   The one exception is the name, which wears both: one word in each. */
 :root {
   color-scheme: light;
   --paper: #fcfcfb;
@@ -60,6 +61,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top { background: var(--carbon); color: var(--on-carbon); }
 .top-in { max-width: 1180px; margin: 0 auto; padding: 14px 20px 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; }
 .mark { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }
+/* The name in the two colours the legs are drawn in: one word in each, both solid. */
+.ink-i { color: var(--i); }
+.ink-p { color: var(--p); }
 .mark-sub { color: var(--on-carbon-2); font-size: 14px; flex: 1 1 220px; }
 @media (max-width: 640px) { .mark-sub { display: none; } .nav { margin-left: -14px; width: 100%; } }
 @media (min-width: 1020px) { .only-narrow { display: none; } }
@@ -377,7 +381,7 @@ body.phone-cam .notice { display: none; }
 <body>
 <header class="top">
   <div class="top-in">
-    <span class="mark">Gait Tracker</span>
+    <span class="mark"><span class="ink-i">Gait</span> <span class="ink-p">Tracker</span></span>
     <span class="mark-sub">Walking analysis from video, for prosthetics follow-up</span>
     <nav class="nav" aria-label="Sections">
       <button type="button" id="nav-analyze">Measure</button>
@@ -639,7 +643,7 @@ body.phone-cam .notice { display: none; }
   <video id="p-video" playsinline muted autoplay></video>
   <p class="p-pill" id="p-state" role="status" hidden></p>
   <div class="p-card" id="p-card">
-    <h1>Gait Tracker camera</h1>
+    <h1><span class="ink-i">Gait</span> <span class="ink-p">Tracker</span> camera</h1>
     <p>This phone becomes the camera for the computer that showed the code. The picture goes straight to that computer. Nothing is recorded or kept on this phone.</p>
     <button type="button" class="btn primary" id="p-start">Start the camera</button>
     <p class="p-err" id="p-err" role="alert" hidden></p>
@@ -685,7 +689,7 @@ body.phone-cam .notice { display: none; }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '0.2.1';
+  const VERSION = '0.2.2';
 
   // MediaPipe pose landmark indices.
   const LM = {
