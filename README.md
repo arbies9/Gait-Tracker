@@ -34,8 +34,22 @@ page in the phone's browser as a camera, and the picture travels straight from t
 computer. Both need the internet to find each other. The web page is published to GitHub Pages by
 the workflow in this repository (the `gh-pages` branch), so there is nothing to set up.
 
+To find each other, the two devices pass a few sealed set-up messages through public message
+brokers that other people run: `test.mosquitto.org` (port 8081), `broker.hivemq.com` (8884),
+`broker.emqx.io` (8084) and `public.cloud.shiftr.io` (443). All four are used at once and any one
+of them is enough, so one that is down, or blocked on a network, does not stop the pairing, and a
+message that one of them loses arrives by another. They are free services with no promise of
+staying up; a clinic that depends on the phone link can add a broker of its own to the list in
+`src/wire.js`. If a device says that no pairing service can be reached, a VPN, a content blocker
+or a firewall on that device or its network is blocking all four. To see whether the services
+themselves are up, run **Pairing services** from the repository's Actions tab, or
+`node test/services.mjs` on any computer with Node 22.
+
+Version 0.2.0 used the public PeerJS server instead, and no phone could pair through it: that
+server passes on only messages in the PeerJS library's own format and hangs up on anything else.
+
 On a Mac, an iPhone signed in to the same Apple account can also be picked straight from the
-Camera list, with no code to scan. Turn off Center Stage and other video effects first: they move
+Camera list, with no code to scan and no pairing service. Turn off Center Stage and other video effects first: they move
 and reframe the picture.
 
 A phone can also run Gait Tracker by itself: open the web page on the phone, record the walk and
@@ -120,6 +134,7 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 | `src/synth.js` | A simulated walker, for the built-in examples and the tests |
 | `src/app-a.js` | Helpers, saved sessions, the pose model, reading a video frame by frame |
 | `src/app-b.js` | The skeleton drawn over the video, and the charts |
+| `src/wire.js` | The pairing services a phone and the computer find each other through, and the sealing of what they pass |
 | `src/link.js` | A phone as a wireless camera, and recording the footage |
 | `src/progress.js` | What changed for a patient between two visits |
 | `src/xlsx.js` | A small writer for Excel workbooks |
@@ -140,6 +155,11 @@ browser windows, the saved videos, and the Excel files.
 The analysis checks run anywhere that has Node:
 
     node test/engine.test.cjs
+
+So does the check of the real pairing services, given Node 22 and the internet. The
+**Pairing services** workflow runs it on one of GitHub's machines:
+
+    node test/services.mjs
 
 The others were written for the workspace the tool was built in. They point at fixed paths there
 for Chrome, Playwright, a sample walking video, a local copy of MediaPipe and LibreOffice, so those

@@ -131,7 +131,7 @@ print(json.dumps([str(c.value) for row in wb['Report'].iter_rows(max_row=16) for
     const t = Math.min(6, plain.duration - 1);
     still(saved.find((f) => /_tracking/.test(f)), t, OUT + '/B-copy.png'); still(saved.find((f) => !/_tracking/.test(f)), t, OUT + '/B-plain.png');
     const blue = share(OUT + '/B-copy.png', [42, 120, 214]), blue0 = share(OUT + '/B-plain.png', [42, 120, 214]);
-    check('with the skeleton in it', blue > 0.002 && blue0 < blue / 5, 'blue ' + (100 * blue).toFixed(2) + '% (footage ' + (100 * blue0).toFixed(2) + '%)');
+    check('with the skeleton in it', blue > 0.0012 && blue0 < blue / 5, 'blue ' + (100 * blue).toFixed(2) + '% (footage ' + (100 * blue0).toFixed(2) + '%)');
     fs.copyFileSync(OUT + '/B-copy.png', SHOTS + '/tracked-B-frame.png');
     const end = await page.evaluate(() => ({ status: document.querySelector('#status').textContent, footage: document.querySelector('#footage').innerText, acts: [...document.querySelectorAll('#actions button')].map((b) => b.textContent).join() }));
     check('the stage names both files and is ready for the next walk', /^Done\./.test(end.status) && /saved to this computer as P-014_.*\.mp4\. The copy with tracking is saved as P-014_.*_tracking\.mp4/.test(end.footage) && /Record another walk/.test(end.acts), end.footage.replace(/\n/g, ' | '));

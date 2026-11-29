@@ -1,0 +1,30 @@
+name: Pairing services
+
+# A phone used as a wireless camera and the computer find each other through public pairing
+# services, which other people run (src/wire.js lists them). This checks, from one of GitHub's
+# machines, that each service answers and that the app's own code pairs through it.
+# It fails when fewer than two of them work.
+#
+# Run it by hand from the Actions tab whenever the phone link misbehaves: the summary of the run
+# says which service is down.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/wire.js', 'test/services.mjs', '.github/workflows/pairing.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  services:
+    name: Services answer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Pair through each service
+        run: node test/services.mjs
