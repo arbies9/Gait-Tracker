@@ -2,6 +2,10 @@ Gait Tracker as a desktop app for Windows and Mac. It is the same tool as the we
 
 **Gait Tracker is a tool and can make mistakes. Check its numbers against the video and your own judgement before relying on them. It is not a medical device.**
 
+## New in 0.2.2
+
+The name at the top is drawn in the two colours the legs are drawn in: "Gait" in one, "Tracker" in the other. Nothing else changes.
+
 ## New in 0.2.1
 
 In 0.2.0 a phone could not be used as the camera: it said "No connection to the pairing service" and got no further. The public service that the phone and the computer were meant to find each other through accepts only messages in its own library's format and hung up on the phone every time. They now find each other through four independent public message brokers at once, and any one is enough. A device that cannot reach any of them says whether it is offline, or online with something blocking them.

@@ -1,5 +1,6 @@
 /* Gait Tracker. Two materials: a carbon "stage" for the video, paper for the report.
-   Colour is reserved for data: blue = first limb (prosthetic or left), orange = second (intact or right). */
+   Colour is reserved for data: blue = first limb (prosthetic or left), orange = second (intact or right).
+   The one exception is the name, which wears both: one word in each. */
 :root {
   color-scheme: light;
   --paper: #fcfcfb;
@@ -53,6 +54,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top { background: var(--carbon); color: var(--on-carbon); }
 .top-in { max-width: 1180px; margin: 0 auto; padding: 14px 20px 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; }
 .mark { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }
+/* The name in the two colours the legs are drawn in: one word in each, both solid. */
+.ink-i { color: var(--i); }
+.ink-p { color: var(--p); }
 .mark-sub { color: var(--on-carbon-2); font-size: 14px; flex: 1 1 220px; }
 @media (max-width: 640px) { .mark-sub { display: none; } .nav { margin-left: -14px; width: 100%; } }
 @media (min-width: 1020px) { .only-narrow { display: none; } }

@@ -1,7 +1,7 @@
 {
   "name": "gait-tracker",
   "productName": "Gait Tracker",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Walking analysis from video, for prosthetics follow-up",
   "homepage": "https://github.com/arbies9/Gait-Tracker",
   "repository": {
