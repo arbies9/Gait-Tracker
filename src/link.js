@@ -1,93 +1,74 @@
 /* Gait Tracker app, link: a phone as a wireless camera.
    The phone opens this same page in "camera mode" and sends its live picture straight to the
    computer over an encrypted direct connection (WebRTC). To find each other, the two devices pass
-   a few set-up messages through a public pairing service. Those messages are sealed with a key
-   that only the code on the computer's screen carries, so the service cannot read or alter them. */
+   a few set-up messages through public pairing services. Those messages are sealed with a key
+   that only the code on the computer's screen carries, so a service cannot read or alter them. */
 
-const SIGNAL = Object.assign({ host: '0.peerjs.com', port: 443, path: '/', key: 'peerjs', secure: true }, CONFIG.signal || {});
+/* Where the two devices pass those messages: several public services at once (src/wire.js), so
+   that one being down or blocked does not matter. A page can be given its own list instead
+   (CONFIG.services), or a single PeerJS server of its own (CONFIG.signal: host, port, path, secure). */
+const SERVICES = Array.isArray(CONFIG.services) && CONFIG.services.length ? CONFIG.services
+  : CONFIG.signal && CONFIG.signal.host ? [Object.assign({ kind: 'peer', port: 443, path: '/', key: 'peerjs', secure: true }, CONFIG.signal)]
+  : PAIRING_SERVICES;
 const ICE_SERVERS = CONFIG.iceServers || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const STATION_KEY = 'gait-tracker/station';
 /* The desktop app is not on a web address of its own, and a phone can only open a web address. It
    names the web copy of this page (CONFIG.phonePage, an https address) for phones to open instead. */
 const PHONE_PAGE = typeof CONFIG.phonePage === 'string' && /^https:\/\/[^\s#]+$/.test(CONFIG.phonePage) ? CONFIG.phonePage : '';
-const LINK_TIMES = Object.assign({ retry: 3000, giveUp: 3 * 60000, standby: 2 * 3600000 }, CONFIG.linkTimes || {});
+const LINK_TIMES = Object.assign({ retry: 3000, giveUp: 3 * 60000, standby: 2 * 3600000, gather: 800 }, CONFIG.linkTimes || {});
 const RETRY_MS = LINK_TIMES.retry;        // phone: pause between attempts to reach the computer
 const GIVE_UP_MS = LINK_TIMES.giveUp;     // phone: stop trying after this long without the computer
 const STANDBY_MS = LINK_TIMES.standby;    // phone: how long to stay on call after the computer closes its camera
+const GATHER_MS = LINK_TIMES.gather;      // how long an offer or answer waits for the device's own network addresses, so that they travel inside it
+const WIRE_OPT = CONFIG.wireTimes ? { times: CONFIG.wireTimes } : {};
 
-const randomChars = (n) => { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, (b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join(''); };
-function b64u(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
-function unb64u(text) { const s = atob(text.replace(/-/g, '+').replace(/_/g, '/')); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
-
-/* Sealing: AES-GCM with the 128-bit secret from the code. A message that was not sealed with the
-   same secret fails to open and is ignored. */
-const Seal = {
-  key: (secret) => crypto.subtle.importKey('raw', unb64u(secret), 'AES-GCM', false, ['encrypt', 'decrypt']),
-  async close(key, obj) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const box = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
-    return { iv: b64u(iv), box: b64u(new Uint8Array(box)) };
-  },
-  async open(key, p) {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(p.iv) }, key, unb64u(p.box));
-    return JSON.parse(new TextDecoder().decode(plain));
-  },
-};
-
-/**
- * A line to the pairing service (the PeerJS server protocol): two browsers that know each other's
- * id can pass short messages. Everything sent here is sealed; messages are handled one at a time,
- * in the order they arrive.
- */
-function Wire(id, token, secret, on) {
-  let ws = null, beat = 0, shut = false, tries = 0, timer = 0;
-  let inbox = Promise.resolve(), outbox = Promise.resolve();
-  const keyP = Seal.key(secret);
-  const url = (SIGNAL.secure ? 'wss' : 'ws') + '://' + SIGNAL.host + ':' + SIGNAL.port + (SIGNAL.path || '/').replace(/\/?$/, '/') +
-    'peerjs?key=' + encodeURIComponent(SIGNAL.key) + '&id=' + id + '&token=' + token + '&version=1.5.4';
-  const raw = (m) => { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; };
-  function connect() {
-    if (shut) return;
-    let sock, opened = false, grace = 0;
-    try { sock = ws = new WebSocket(url); } catch (e) { on.down(); return retry(); }
-    const up = () => { if (opened || ws !== sock || shut) return; opened = true; tries = 0; on.up(); };
-    // The service greets a new client with OPEN, but says nothing when it re-attaches one it still
-    // remembers (same id and token, after a dropped connection). A socket that stays open is up.
-    sock.onopen = () => { clearInterval(beat); beat = setInterval(() => raw({ type: 'HEARTBEAT' }), 5000); grace = setTimeout(up, 1500); };
-    sock.onmessage = (ev) => {
-      let m;
-      try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.type === 'OPEN') up();
-      else if (m.type === 'ID-TAKEN') { clearTimeout(grace); shut = true; on.refused('taken'); }
-      else if (m.type === 'ERROR') { clearTimeout(grace); on.refused('error'); }
-      else if (m.payload && m.payload.box) inbox = inbox.then(async () => on.message(m.type, m.src, await Seal.open(await keyP, m.payload))).catch(() => {});
-      else if (m.type === 'EXPIRE' || m.type === 'LEAVE') inbox = inbox.then(() => on.message(m.type, m.src, {})).catch(() => {});
-    };
-    sock.onclose = () => { clearTimeout(grace); if (ws !== sock) return; clearInterval(beat); if (!shut) { on.down(); retry(); } };
-    sock.onerror = () => {};
-  }
-  function retry() { clearTimeout(timer); tries++; timer = setTimeout(connect, Math.min(8000, 700 * tries)); }
-  connect();
+/* The pairing services are public and drop messages that come too fast, so as few as possible are
+   sent: a device's network addresses travel inside its offer or answer when they are found in time,
+   and any found later follow together, a few at a time, instead of one message each. */
+const gathered = (pc, ms) => new Promise((resolve) => {
+  if (pc.iceGatheringState === 'complete') { resolve(); return; }
+  const done = () => { clearTimeout(t); pc.removeEventListener('icegatheringstatechange', check); resolve(); };
+  const check = () => { if (pc.iceGatheringState === 'complete') done(); };
+  const t = setTimeout(done, ms);
+  pc.addEventListener('icegatheringstatechange', check);
+});
+function lateAddresses(send) {
+  let list = [], t = 0;
   return {
-    get ready() { return !!ws && ws.readyState === 1; },
-    send(type, dst, obj) { outbox = outbox.then(async () => raw({ type, dst, payload: await Seal.close(await keyP, obj) })).catch(() => false); return outbox; },
-    close() { shut = true; clearInterval(beat); clearTimeout(timer); outbox.then(() => { try { if (ws) ws.close(); } catch (e) { /* already closed */ } }); },
+    add(c) { list.push(c); if (!t) t = setTimeout(() => { t = 0; const go = list; list = []; send(go); }, 200); },
+    stop() { clearTimeout(t); t = 0; list = []; },
   };
 }
+const addressesIn = (p) => (Array.isArray(p.candidates) ? p.candidates : p.candidate ? [p.candidate] : []);
 
 /* The computer's pairing details live for as long as this browser tab does: a reload keeps the same
    code, closing the tab retires it. */
 function stationCard(renew) {
-  const fresh = () => ({ id: 'gt-' + randomChars(12), token: randomChars(12), secret: b64u(crypto.getRandomValues(new Uint8Array(16))), phone: '' });
+  const fresh = () => ({ id: 'gt-' + randomChars(12), token: randomChars(12), secret: b64u(crypto.getRandomValues(new Uint8Array(16))), phone: '', heard: {} });
   try {
     const have = renew ? null : JSON.parse(sessionStorage.getItem(STATION_KEY) || 'null');
-    if (have && /^gt-[a-z0-9]{12}$/.test(have.id) && have.token && /^[\w-]{22}$/.test(have.secret)) return have;
+    if (have && /^gt-[a-z0-9]{12}$/.test(have.id) && have.token && /^[\w-]{22}$/.test(have.secret)) {
+      const heard = {};
+      if (have.heard && typeof have.heard === 'object') for (const k of Object.keys(have.heard).slice(-6)) if (/^gp-[a-z0-9]{12}$/.test(k) && isNum(have.heard[k])) heard[k] = have.heard[k];
+      have.heard = heard;
+      return have;
+    }
     const made = fresh();
     sessionStorage.setItem(STATION_KEY, JSON.stringify(made));
     return made;
   } catch (e) { return stationCard.memory && !renew ? stationCard.memory : (stationCard.memory = fresh()); }
 }
-function rememberPhone(card, phone) { card.phone = phone; try { sessionStorage.setItem(STATION_KEY, JSON.stringify(card)); } catch (e) { /* kept in memory only */ } }
+const keepCard = (card) => { try { sessionStorage.setItem(STATION_KEY, JSON.stringify(card)); } catch (e) { /* kept in memory only */ } };
+function rememberPhone(card, phone) { card.phone = phone; keepCard(card); }
+/* The number of the last message handled from each phone. Kept with the card, so that after this page
+   is reloaded a message from before is still recognised as old, whoever sends it again. */
+function rememberHeard(card, phone, n) {
+  const h = card.heard || (card.heard = {});
+  delete h[phone]; h[phone] = n;                         // the most recent phone last
+  const ids = Object.keys(h);
+  if (ids.length > 6) delete h[ids[0]];
+  keepCard(card);
+}
 
 const Link = {
   /** Why a phone cannot be used as the camera from here, or '' if it can. */
@@ -96,6 +77,19 @@ const Link = {
     if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined') return 'unsupported';
     if (!window.isSecureContext || !window.crypto || !crypto.subtle) return 'insecure';
     return '';
+  },
+  /**
+   * Whether this device can reach the web at all, as opposed to the pairing services in particular:
+   * it asks for this page again (the desktop app, for the web copy of it). The answer is kept for a
+   * few seconds. Resolves to true or false.
+   */
+  online() {
+    const now = Date.now();
+    if (Link.net && now - Link.net.at < 8000) return Link.net.answer;
+    const answer = navigator.onLine === false ? Promise.resolve(false)
+      : fetch(PHONE_PAGE || location.href.split('#')[0], { method: 'HEAD', mode: 'no-cors', cache: 'no-store' }).then(() => true, () => false);
+    Link.net = { at: now, answer };
+    return answer;
   },
   /** The pairing details in a phone link: #cam=<id>.<secret> */
   parse(hash) { const m = /[#&]cam=(gt-[a-z0-9]{12})\.([\w-]{22})(?:&|$)/.exec(hash || ''); return m ? { id: m[1], secret: m[2] } : null; },
@@ -109,7 +103,7 @@ const Link = {
    */
   host(on, renew) {
     const card = stationCard(renew);
-    let pc = null, peer = '', sid = '', early = [], ready = false, poll = 0, done = false, ring = 0;
+    let pc = null, peer = '', sid = '', early = [], ready = false, poll = 0, done = false, ring = 0, late = null;
     let chan = null, inbound = null;      // the side channel to the phone, and a recording on its way in
     const url = (PHONE_PAGE || location.href.split('#')[0]) + '#cam=' + card.id + '.' + card.secret;
     // What the phone says on the side channel: whether it is recording, then the recording itself in pieces.
@@ -144,6 +138,8 @@ const Link = {
       clearInterval(poll); poll = 0;
       if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; try { pc.close(); } catch (e) { /* already closed */ } }
       pc = null; early = []; ready = false; chan = null;
+      if (late) late.stop();
+      late = null;
       if (inbound) { const id = inbound.id; inbound = null; if (on.clip) on.clip({ id, blob: null }); }     // a recording cut off part-way
     };
     function watch(mine) {
@@ -167,7 +163,10 @@ const Link = {
       peer = src; sid = p.sid;
       rememberPhone(card, src);
       const mine = pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      mine.onicecandidate = (e) => { if (e.candidate) wire.send('CANDIDATE', src, { sid: p.sid, candidate: e.candidate.toJSON() }); };
+      // This computer's own addresses: those found before the answer goes out are inside it.
+      const after = late = lateAddresses((list) => { if (pc === mine) wire.send('CANDIDATE', src, { sid: p.sid, candidates: list }); });
+      let answered = false;
+      mine.onicecandidate = (e) => { if (e.candidate && answered && pc === mine) after.add(e.candidate.toJSON()); };
       mine.ontrack = (e) => { if (pc === mine) on.stream(e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]), Array.isArray(p.size) ? p.size : null); };
       mine.ondatachannel = (e) => { if (pc !== mine) return; chan = e.channel; chan.binaryType = 'arraybuffer'; chan.onmessage = (ev) => { if (pc === mine) fromPhone(ev.data); }; };
       mine.onconnectionstatechange = () => {
@@ -182,28 +181,34 @@ const Link = {
         await mine.setRemoteDescription(p.sdp);
         ready = true;
         await mine.setLocalDescription(await mine.createAnswer());
+        await gathered(mine, GATHER_MS);
         if (pc !== mine) return;
-        await wire.send('ANSWER', src, { sid: p.sid, sdp: mine.localDescription.toJSON() });
+        const sdp = mine.localDescription.toJSON();
+        answered = true;
+        await wire.send('ANSWER', src, { sid: p.sid, sdp });
         for (const c of early) mine.addIceCandidate(c).catch(() => {});
         early = [];
       } catch (e) { if (pc === mine) { drop(); on.state('failed'); } }
     }
-    const wire = Wire(card.id, card.token, card.secret, {
+    const wire = Wire(SERVICES, card.id, card.token, card.secret, {
       up: () => { if (!pc) { on.state('waiting'); ringPhone(); } },
       down: () => { if (!pc || pc.connectionState !== 'connected') on.state('offline'); },
       refused: (why) => on.state('refused', why),
+      heard: (src, n) => rememberHeard(card, src, n),
       message: (type, src, p) => {
         if (type === 'OFFER' && p.sdp && p.sid) return accept(src, p);
         if (src !== peer) return undefined;
-        if (type === 'CANDIDATE' && pc && p.sid === sid && p.candidate) { if (ready) pc.addIceCandidate(p.candidate).catch(() => {}); else early.push(p.candidate); }
+        if (type === 'CANDIDATE' && pc && p.sid === sid) { for (const c of addressesIn(p)) { if (ready) pc.addIceCandidate(c).catch(() => {}); else early.push(c); } }
         else if (type === 'LEAVE' && p.why) { drop(); peer = ''; rememberPhone(card, ''); on.state('left'); }
         return undefined;
       },
-    });
+    }, Object.assign({ heard: card.heard }, WIRE_OPT));
     on.state('opening');
     return {
       url,
       get connected() { return !!pc && pc.connectionState === 'connected'; },
+      /** Each pairing service, whether it is up, and why not. */
+      get services() { return wire.lines; },
       /** Send the phone an instruction over the direct link; false if it could not be sent. */
       order(obj) { try { if (chan && chan.readyState === 'open') { chan.send(JSON.stringify(obj)); return true; } } catch (e) { /* the channel closed under us */ } return false; },
       close() {
@@ -226,11 +231,13 @@ const Link = {
    */
   guest(target, getTrack, on) {
     const id = 'gp-' + randomChars(12);
-    let pc = null, sid = '', sender = null, timer = 0, idle = 0, done = false, since = Date.now(), ready = false, early = [], wasUp = false, standby = false, chan = null;
+    let pc = null, sid = '', sender = null, timer = 0, idle = 0, done = false, since = Date.now(), ready = false, early = [], wasUp = false, standby = false, chan = null, late = null;
     const drop = () => {
       clearTimeout(timer);
       if (pc) { pc.onicecandidate = pc.onconnectionstatechange = null; try { pc.close(); } catch (e) { /* already closed */ } }
       pc = null; sender = null; ready = false; early = []; chan = null;
+      if (late) late.stop();
+      late = null;
     };
     const ended = () => { if (wasUp) { wasUp = false; since = Date.now(); } };
     // While resting (told to wait, or given up) the phone can still be called back by the computer.
@@ -261,7 +268,10 @@ const Link = {
       const ch = chan = mine.createDataChannel('gait');
       ch.binaryType = 'arraybuffer';
       ch.onmessage = (e) => { if (pc !== mine || typeof e.data !== 'string' || !on.order) return; try { on.order(JSON.parse(e.data)); } catch (x) { /* not an instruction */ } };
-      mine.onicecandidate = (e) => { if (e.candidate) wire.send('CANDIDATE', target.id, { sid: my, candidate: e.candidate.toJSON() }); };
+      // The phone's own addresses: those found before the offer goes out are inside it.
+      const after = late = lateAddresses((list) => { if (pc === mine) wire.send('CANDIDATE', target.id, { sid: my, candidates: list }); });
+      let offered = false;
+      mine.onicecandidate = (e) => { if (e.candidate && offered && pc === mine) after.add(e.candidate.toJSON()); };
       mine.onconnectionstatechange = () => {
         if (pc !== mine) return;
         const s = mine.connectionState;
@@ -274,21 +284,24 @@ const Link = {
       };
       try {
         await mine.setLocalDescription(await mine.createOffer());
+        await gathered(mine, GATHER_MS);
         if (pc !== mine) return;
-        await wire.send('OFFER', target.id, { sid: my, sdp: mine.localDescription.toJSON(), size: [shot.width || 0, shot.height || 0] });
+        const sdp = mine.localDescription.toJSON();
+        offered = true;
+        await wire.send('OFFER', target.id, { sid: my, sdp, size: [shot.width || 0, shot.height || 0] });
         if (pc !== mine) return;
         on.state('calling');
         timer = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') { on.state('nohost'); later(RETRY_MS); } }, 12000);
       } catch (e) { if (pc === mine) { on.state('lost'); later(RETRY_MS); } }
     }
-    const wire = Wire(id, randomChars(12), target.secret, {
+    const wire = Wire(SERVICES, id, randomChars(12), target.secret, {
       up: () => { if (!standby && (!pc || pc.connectionState !== 'connected')) call(); },
       down: () => { if (!pc || pc.connectionState !== 'connected') on.state('offline'); },
       refused: () => on.state('offline'),
       message: async (type, src, p) => {
         if (src !== target.id) return;
         if (type === 'OFFER' && p.ring) { standby = false; since = Date.now(); on.state('calling'); await call(); }
-        else if (type === 'ANSWER' && pc && p.sid === sid && p.sdp) {
+        else if (type === 'ANSWER' && pc && p.sid === sid && p.sdp && !ready) {       // the first answer to a call is the one that counts
           const mine = pc;
           try {
             await mine.setRemoteDescription(p.sdp);
@@ -300,7 +313,7 @@ const Link = {
             clearTimeout(timer);
             timer = setTimeout(() => { if (pc === mine && mine.connectionState !== 'connected') { on.state('lost'); later(500); } }, 20000);
           } catch (e) { if (pc === mine) later(RETRY_MS); }
-        } else if (type === 'CANDIDATE' && pc && p.sid === sid && p.candidate) { if (ready) pc.addIceCandidate(p.candidate).catch(() => {}); else early.push(p.candidate); }
+        } else if (type === 'CANDIDATE' && pc && p.sid === sid) { for (const c of addressesIn(p)) { if (ready) pc.addIceCandidate(c).catch(() => {}); else early.push(c); } }
         else if (type === 'EXPIRE') { if (!standby && (!pc || pc.connectionState !== 'connected')) { on.state('nohost'); later(RETRY_MS); } }
         else if (type === 'LEAVE') {
           // Without a reason it comes from the pairing service (the computer's line dropped), not
@@ -312,10 +325,11 @@ const Link = {
           else { on.state('lost'); later(RETRY_MS); }
         }
       },
-    });
+    }, WIRE_OPT);
     on.state('opening');
     return {
       get over() { return done; },
+      get services() { return wire.lines; },
       retry() { if (done) return; standby = false; since = Date.now(); on.state('calling'); clearTimeout(timer); timer = setTimeout(call, 0); },
       swap(track) { return sender ? sender.replaceTrack(track) : Promise.resolve(); },
       /** Say something to the computer over the direct link. */
@@ -404,19 +418,26 @@ function initPhone(target) {
   view.hidden = false;
   let stream = null, link = null, facing = 'environment', lock = null;
   const WORDS = {
-    opening: 'Reaching the pairing service…',
+    opening: 'Getting ready to pair…',
     calling: 'Looking for the computer…',
     nohost: 'The computer is not answering yet. Keep its pairing code on the screen.',
     connecting: 'Computer found. Connecting…',
     connected: 'Sending the picture to the computer',
     stalled: 'Connection interrupted. Trying again…',
     lost: 'Connection lost. Trying again…',
-    offline: 'No connection to the pairing service. Check the phone’s internet. Trying again…',
+    offline: 'No pairing service can be reached from this phone. Trying again…',
+    nonet: 'This phone is offline. Check its Wi-Fi or mobile data. Trying again…',
+    blocked: 'This phone is online, but something is stopping it from reaching the pairing services. Switch off any VPN or content blocker for this page, or try another network. Trying again…',
     ended: 'The computer closed its camera. This phone reconnects when it opens again.',
     replaced: 'Another phone took over as the camera.',
     gaveup: 'The computer did not answer. Scan the code on the computer again, or press Try again.',
   };
+  let shown = '';
   const show = (state) => {
+    // With no pairing service in reach, find out whether the phone is offline altogether and say which it is.
+    if (state === 'offline') Link.online().then((yes) => { if (shown === 'offline') pill.textContent = yes ? WORDS.blocked : WORDS.nonet; });
+    if (state === 'offline' && shown === 'offline') return;            // said already; each failed attempt reports again
+    shown = state;
     pill.textContent = WORDS[state] || '';
     pill.dataset.tone = state === 'connected' ? 'on' : (state === 'gaveup' || state === 'replaced' || state === 'offline') ? 'off' : 'wait';
     pill.hidden = !WORDS[state];
@@ -565,5 +586,5 @@ function initPhone(target) {
       try { const next = await camera(); stream = next; video.srcObject = next; video.play().catch(() => {}); if (link) { await link.swap(next.getVideoTracks()[0]); link.retry(); } } catch (e) { stop(); }
     }
   });
-  window.GaitTrackerPhone = { get state() { return pill.textContent; }, get level() { return tiltNow; } };
+  window.GaitTrackerPhone = { get state() { return pill.textContent; }, get level() { return tiltNow; }, get services() { return link ? link.services : []; } };
 }

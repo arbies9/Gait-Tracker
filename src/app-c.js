@@ -353,10 +353,12 @@ const PAIR_BLOCKED = {
     'A camera connected to this computer needs none of that: choose it under Camera. On a Mac, an iPhone signed in to the same Apple account appears there too.'],
 };
 const PAIR_WORDS = {
-  opening: 'Reaching the pairing service…',
+  opening: 'Getting ready to pair…',
   waiting: 'Waiting for the phone…',
-  offline: 'The pairing service cannot be reached. Check this computer’s internet connection. Trying again…',
-  refused: 'The pairing service turned the connection down. Close the camera and try again in a minute.',
+  offline: 'No pairing service can be reached from this computer. Trying again…',
+  nonet: 'This computer is offline. Check its internet connection. Trying again…',
+  blocked: 'This computer is online, but something is stopping it from reaching the pairing services: a VPN, a firewall or an ad blocker. Switch it off for this page, or try another network. Trying again…',
+  refused: 'The pairing services turned the connection down. Close the camera and try again in a minute.',
   taken: 'Phone pairing is already open in another tab of this browser. Close it there, or press New code.',
   connecting: 'Phone found. Connecting…',
   picture: 'Phone found. Connecting…',
@@ -389,7 +391,7 @@ function renderPair() {
           el('button', { class: 'btn quiet small', type: 'button', text: 'New code', on: { click: () => openPhone(true) } })),
         el('p', { text: 'Nothing is installed on the phone: the link opens a camera page in its browser. Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this ' + (CONFIG.desktop ? 'window' : 'tab') + ' is closed.' })));
   }
-  $('#pair-status').textContent = PAIR_WORDS[p.state] || '';
+  $('#pair-status').textContent = (p.state === 'offline' && PAIR_WORDS[p.net]) || PAIR_WORDS[p.state] || '';
 }
 function openPhone(renew) {
   closeCamera(true);
@@ -431,6 +433,8 @@ function openPhone(renew) {
 }
 function linkState(me, s, detail) {
   me.pair.state = s === 'refused' && detail === 'taken' ? 'taken' : s;
+  // With no pairing service in reach, find out whether this computer is offline altogether and say which it is.
+  if (s === 'offline') Link.online().then((yes) => { if (cam !== me || !me.pair) return; me.pair.net = yes ? 'blocked' : 'nonet'; if (me.mode === 'pair' && me.pair.state === 'offline') renderStage(); });
   if (s === 'connected') { me.up = true; if (me.mode === 'live' && me.ready) say(me.recording ? 'Recording. Have the patient walk, then press Stop and measure.' : readyText(me)); }
   else if (s === 'stalled') { if (me.mode === 'live') say('The phone’s picture is interrupted. Waiting for it to come back…'); }
   else if (s === 'failed' || s === 'left') {

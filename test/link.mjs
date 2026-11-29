@@ -207,7 +207,7 @@ try {
   /* ---- what the pairing service saw ---- */
   const leaked = seen.filter((m) => /candidate:|a=fingerprint|v=0|ice-ufrag|192\.|127\.0/.test(m));
   const shapes = [...new Set(seen.map((m) => { const o = JSON.parse(m); return o.type + ':' + Object.keys(o.payload || {}).sort().join('+'); }))];
-  check('the pairing service only ever saw sealed messages', seen.length > 10 && leaked.length === 0 && shapes.every((s) => /:(box\+iv)?$/.test(s)), seen.length + ' messages, shapes ' + shapes.join(' '));
+  check('the pairing service only ever saw sealed messages', seen.length >= 4 && leaked.length === 0 && shapes.every((s) => /:(box\+iv)?$/.test(s)), seen.length + ' messages, shapes ' + shapes.join(' '));
   check('nothing else on the network was contacted', [...hosts].every((h) => /^127\.0\.0\.1:|cdn\.jsdelivr\.net|huggingface\.co|odml\.pa\.googleapis\.com/.test(h)), [...hosts].join(', ') + '; usage reports: ' + reports.join(', ') + ' bytes');
 } catch (e) {
   problems.push('test stopped: ' + e.message.split('\n')[0]);
