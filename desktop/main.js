@@ -182,10 +182,12 @@ async function pageTest() {
     click('Start recording'); await sleep(3000); await wait(() => G().cam.frames.length >= 25, 90000, 'enough frames to be recorded'); click('Stop and measure');
     const clip = await wait(() => { const c = G().state.capture && G().state.capture.clip; return c && c.state !== 'wait' ? c : null; }, 40000, 'the footage');
     if (clip.state !== 'ready' || !(clip.blob.size > 20000)) throw new Error('footage ' + clip.state + ', ' + (clip.blob ? clip.blob.size : 0) + ' bytes');
-    return clip.savedAs + ', ' + clip.blob.type + ', ' + Math.round(clip.blob.size / 1024) + ' KB';
+    // With the walk recorded, the camera is switched off.
+    await wait(() => G().cam && G().cam.released && !G().cam.stream, 10000, 'the camera to be switched off');
+    return clip.savedAs + ', ' + clip.blob.type + ', ' + Math.round(clip.blob.size / 1024) + ' KB; the camera is off again';
   });
   await step('a phone is offered the web copy to join through', async () => {
-    click('Close camera'); await sleep(200); click('Phone as camera');
+    click('Back to the start'); await sleep(200); click('Phone as camera');
     const p = await wait(() => G().cam && G().cam.pair && G().cam.pair.url ? G().cam.pair : null, 10000, 'the pairing code');
     const want = window.GAIT_TRACKER_CONFIG.phonePage;
     if (!want || p.url.indexOf(want + '#cam=') !== 0 || !document.querySelector('#pair svg')) throw new Error(p.state + ' ' + p.url.replace(/#.*/, ''));

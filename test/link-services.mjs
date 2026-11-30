@@ -35,6 +35,23 @@ const b1 = startBroker(mqttPort), b2 = startBroker(mqtt2Port);
 const mute = net.createServer(() => {}); mute.listen(mutePort, '127.0.0.1');        // takes the connection, never answers
 await sleep(400);
 
+// A gate in front of a broker: a way to that broker that can be cut off and put back, like a
+// phone that falls asleep or loses its Wi-Fi for a while.
+function gate(toPort) {
+  const socks = new Set();
+  let open = true;
+  const g = net.createServer((c) => {
+    if (!open) { c.destroy(); return; }
+    const u = net.connect(toPort, '127.0.0.1');
+    const end = () => { c.destroy(); u.destroy(); socks.delete(c); socks.delete(u); };
+    socks.add(c); socks.add(u);
+    c.pipe(u); u.pipe(c);
+    for (const x of [c, u]) { x.on('error', end); x.on('close', end); }
+  });
+  return new Promise((res) => g.listen(0, '127.0.0.1', () => res({ port: g.address().port, cut() { open = false; for (const x of [...socks]) x.destroy(); }, mend() { open = true; } })));
+}
+const way = await gate(mqttPort);
+const GATED = { kind: 'mqtt', url: 'ws://127.0.0.1:' + way.port + '/mqtt' };
 const PEER = { kind: 'peer', host: '127.0.0.1', port: peerPort, path: '/', secure: false };
 const MQTT = { kind: 'mqtt', url: 'ws://127.0.0.1:' + mqttPort + '/mqtt' };
 const MQTT2 = { kind: 'mqtt', url: 'ws://127.0.0.1:' + mqtt2Port + '/mqtt' };
@@ -130,8 +147,55 @@ try {
     await pillHas(phone, /Sending the picture/, 30000);
     check('after the computer’s page is reloaded, the phone is called back and reconnects', back, await pill(phone));
     await station.getByRole('button', { name: 'Close camera' }).click();
-    await pillHas(phone, /closed its camera/, 15000);
+    await pillHas(phone, /camera is off\. It comes back on/, 15000);
     check('closing the camera on the computer reaches the phone', true, await pill(phone));
+    await closeAll();
+  }
+
+  /* ---- a phone waiting between walks loses its line and gets it back: it keeps waiting, camera off ---- */
+  {
+    const station = await context(false, { services: [MQTT] }), phone = await context(true, { services: [GATED] });
+    const url = await showCode(station, NEW);
+    await station.waitForFunction(() => /Waiting for the phone/.test(document.querySelector('#pair-status').textContent), null, { timeout: 15000 });
+    await scan(phone, url);
+    await pillHas(phone, /Sending the picture/, 30000);
+    await picture(station);
+    await station.getByRole('button', { name: 'Close camera' }).click();
+    await pillHas(phone, /camera is off\. It comes back on/, 15000);
+    way.cut();
+    await pillHas(phone, /This phone is online, but|No pairing service can be reached/, 20000);
+    const cutWords = await pill(phone);
+    way.mend();
+    await pillHas(phone, /camera is off\. It comes back on/, 20000);
+    await sleep(3000);
+    check('a waiting phone that loses its line says so, and when the line is back it waits as before, camera off', await phone.evaluate(() => window.GaitTrackerPhone.cameraOn === false && !document.querySelector('#p-again').hidden) && /camera is off\. It comes back on/.test(await pill(phone)), 'cut off: ' + cutWords.slice(0, 60) + '… then: ' + (await pill(phone)).slice(0, 40) + '…');
+    await station.getByRole('button', { name: 'Phone as camera' }).click();
+    const back = await picture(station, 40000);
+    check('and the computer can still call it back', back && /Sending the picture/.test(await pill(phone)), await pill(phone));
+    await closeAll();
+  }
+
+  /* ---- a phone that gave up on a computer that never answered: its line coming back does not switch the camera on ---- */
+  {
+    const lone = await context(true, { services: [GATED], linkTimes: { retry: 500, giveUp: 3000, standby: 60000 } });
+    await lone.goto(NEW + '#cam=gt-aaaaaaaaaaaa.AAAAAAAAAAAAAAAAAAAAAA');
+    await lone.getByRole('button', { name: 'Start the camera' }).click();
+    await pillHas(lone, /did not answer, so the camera is off/, 40000);
+    const offAfter = await lone.evaluate(() => window.GaitTrackerPhone.cameraOn);
+    way.cut();
+    await pillHas(lone, /This phone is online, but|No pairing service can be reached/, 20000);
+    way.mend();
+    // Watched from the moment the line can come back until well after it has: the camera must not
+    // come on by itself, not even for the few seconds of one more call that nobody answers.
+    let cameOn = false, backAt = 0;
+    for (const t0 = Date.now(); Date.now() - t0 < 40000;) {
+      const x = await lone.evaluate(() => ({ on: window.GaitTrackerPhone.cameraOn, text: document.querySelector('#p-state').textContent }));
+      if (x.on) cameOn = true;
+      if (!backAt && /did not answer, so the camera is off/.test(x.text)) backAt = Date.now();
+      if (cameOn || (backAt && Date.now() - backAt > 5000)) break;
+      await sleep(250);
+    }
+    check('a phone that has given up keeps its camera off when its line comes back', offAfter === false && !cameOn && backAt > 0 && await lone.getByRole('button', { name: 'Try again' }).isVisible(), (cameOn ? 'the camera came on by itself; ' : '') + await pill(lone));
     await closeAll();
   }
 

@@ -48,7 +48,7 @@ try {
   await phone.getByRole('button', { name: 'Start the camera' }).click();
   await pillHas(phone, /Sending the picture/, 30000);
   await station.getByRole('button', { name: 'Close camera' }).click();
-  await pillHas(phone, /closed its camera/);
+  await pillHas(phone, /camera is off\. It comes back on/);
   await pillHas(phone, /did not answer/, 30000);
   check('a resting phone lets go of the line after its long wait', await phone.locator('#p-again').isVisible(), await phone.locator('#p-state').textContent());
   await station.getByRole('button', { name: 'Phone as camera' }).click();

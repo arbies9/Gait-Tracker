@@ -53,29 +53,36 @@ const ready = (page) => page.waitForFunction(() => /Camera ready|cannot|not allo
   console.log('     live while recording: ' + live.join('  ;  ') + '  ;  badge: ' + await page.locator('#rec').textContent());
   check('running step count and cadence appear', /Steps \| \d+/.test(live[2]) && /Cadence \| \d+ steps\/min/.test(live[3]), live[2] + ' / ' + live[3]);
   await page.screenshot({ path: '/home/claude/gait/test/shots/camera-live.png' });
+  await page.evaluate(() => { window.__camera = window.GaitTracker.cam.stream; });        // to see afterwards whether it was really switched off
   await page.getByRole('button', { name: 'Stop and measure' }).click();
   await page.waitForFunction(() => !!window.GaitTracker.state.result, null, { timeout: 20000 });
   const info = await page.evaluate(() => { const S = window.GaitTracker.state, r = S.result, c = S.capture; return { frames: c.frames.length, fps: +(c.frames.length / c.duration).toFixed(1), ok: r.ok, view: r.view, cadence: r.timing && r.timing.cadence, stepL: r.timing && r.timing.stepTime.L, stepR: r.timing && r.timing.stepTime.R, flags: r.quality.flags.map((f) => f.level + ':' + f.code) }; });
   console.log('     ' + JSON.stringify(info));
   check('the walk is measured', info.ok && info.view === 'side' && info.cadence > 90 && info.cadence < 106, 'cadence ' + info.cadence);
   check('live cadence agrees with the final number', Math.abs(parseFloat(live[3].replace(/[^0-9.]+/g, ' ').trim()) - info.cadence) < 6, live[3]);
+  await page.waitForFunction(() => window.GaitTracker.cam && window.GaitTracker.cam.released, null, { timeout: 10000 });
+  const after = await page.evaluate(() => ({ tracks: window.__camera.getTracks().map((t) => t.readyState), held: !!window.GaitTracker.cam.stream, shown: !!document.querySelector('#video').srcObject, clip: window.GaitTracker.state.capture.clip.state, status: document.querySelector('#status').textContent }));
+  check('once the walk is recorded, the camera is switched off', after.tracks.length > 0 && after.tracks.every((x) => x === 'ended') && !after.held && !after.shown, 'camera ' + after.tracks.join(','));
+  check('and the page says so', /^Walk measured from the live picture\. The camera is off until the next walk\.$/.test(after.status), after.status);
+  check('and its footage was finished first', after.clip === 'ready', 'footage ' + after.clip);
   const acts = await page.$$eval('#actions button', (b) => b.map((x) => x.textContent));
-  check('camera stays connected after measuring', acts.includes('Record another walk') && acts.includes('Close camera'), acts.join(', '));
+  check('the walk stays on screen, with a way to record another and a way out', acts.includes('Record another walk') && acts.includes('Back to the start') && !acts.includes('Close camera'), acts.join(', '));
   await page.screenshot({ path: '/home/claude/gait/test/shots/camera-after.png' });
 
   await page.getByRole('button', { name: 'Record another walk' }).click();
   await ready(page);
   await page.waitForSelector('#live:not([hidden])', { timeout: 15000 });
-  check('second walk needs no setting up', /Camera ready/.test(await status(page)) && await page.evaluate(() => window.GaitTracker.state.result === null));
+  const again = await page.evaluate(() => ({ live: window.GaitTracker.cam.stream.getTracks().every((t) => t.readyState === 'live'), fresh: window.GaitTracker.cam.stream !== window.__camera, result: window.GaitTracker.state.result }));
+  check('Record another walk opens the same camera again, with nothing to set up', /Camera ready: .*walk\.y4m/.test(await status(page)) && again.live && again.fresh && again.result === null, await status(page));
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.waitForTimeout(7000);
   await page.getByRole('button', { name: 'Stop and measure' }).click();
   await page.waitForFunction(() => !!window.GaitTracker.state.result, null, { timeout: 20000 });
   check('second walk is measured', await page.evaluate(() => window.GaitTracker.state.result.ok === true));
 
-  await page.getByRole('button', { name: 'Close camera' }).click();
+  await page.getByRole('button', { name: 'Back to the start' }).click();
   const idle = await page.evaluate(() => ({ source: window.GaitTracker.state.source, cam: window.GaitTracker.cam, row: document.querySelector('#camrow').hidden, btns: [...document.querySelectorAll('#actions button')].map((b) => b.textContent) }));
-  check('closing the camera returns to the start', idle.source === null && idle.cam === null && idle.row && idle.btns.includes('Choose or record video') && idle.btns.includes('Phone as camera'), idle.btns.join(', '));
+  check('Back to the start clears the walk and returns to the start', idle.source === null && idle.cam === null && idle.row && idle.btns.includes('Choose or record video') && idle.btns.includes('Phone as camera'), idle.btns.join(', '));
 
   await page.getByRole('button', { name: 'Phone as camera' }).click();
   const pair = await page.locator('#pair').innerText();
