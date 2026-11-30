@@ -277,6 +277,8 @@ if (!only || only === 'B') {
   await page.getByRole('button', { name: 'Record another walk' }).click();
   await ready();
   check('the next walk needs no new calibration', (await page.$$eval('#actions button', (b) => b.map((x) => x.textContent)))[0] === 'Start recording' && /Start recording\.$/.test(await text(page, '#status')) && !/calibrate/i.test(await text(page, '#status')), await text(page, '#status'));
+  // The camera was switched off after the walk and on again for this one: the calibration is the same one, not one "from earlier".
+  check('and the calibration reads as it did before the camera was switched off', /^Calibrated at \d\d:\d\d: floor marks 2\.50 m apart; level checked\. The crosses in the picture should sit on the floor marks/.test(await text(page, '#calline')) && await page.locator('#marks .end').count() === 4, await text(page, '#calline'));
   await page.getByRole('button', { name: 'Close camera' }).click();
   await page.getByRole('button', { name: 'Live camera' }).click();
   await ready();

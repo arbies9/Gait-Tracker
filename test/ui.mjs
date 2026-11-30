@@ -35,6 +35,21 @@ await step('side example produces results', async () => {
   await shot('2-side-full', { fullPage: true });
 });
 
+await step('the slider under the picture moves the replay', async () => {
+  // A real click on its track, then the keyboard: each has to pause the replay and move it there.
+  const box = await page.locator('#scrub').boundingBox(), max = parseFloat(await page.locator('#scrub').getAttribute('max'));
+  await page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+  await page.waitForTimeout(300);
+  const a = await page.evaluate(() => ({ clock: parseFloat(document.querySelector('#clock').textContent), play: document.querySelector('#play').textContent }));
+  if (!(Math.abs(a.clock - 0.75 * max) < 0.06 * max) || a.play !== 'Play') throw new Error('after a click three quarters along a ' + max + ' s walk: ' + JSON.stringify(a));
+  await page.locator('#scrub').focus();
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(300);
+  const b = parseFloat(await page.locator('#clock').textContent());
+  if (!(b < a.clock && b > a.clock - 1)) throw new Error('after ten presses of the left arrow: ' + b + ' s, from ' + a.clock + ' s');
+  console.log('     a click at three quarters of ' + max + ' s: ' + a.clock + ' s, paused; ten arrow presses back: ' + b + ' s');
+});
+
 await step('table view opens', async () => {
   const b = page.locator('figure.chart .table-toggle').first();
   await b.click();

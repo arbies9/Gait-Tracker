@@ -207,6 +207,8 @@ const Link = {
     return {
       url,
       get connected() { return !!pc && pc.connectionState === 'connected'; },
+      /** Whether a phone that paired earlier in this tab is there to be called back. */
+      get known() { return !!card.phone; },
       /** Each pairing service, whether it is up, and why not. */
       get services() { return wire.lines; },
       /** Send the phone an instruction over the direct link; false if it could not be sent. */
@@ -215,7 +217,7 @@ const Link = {
         if (done) return;
         done = true;
         clearInterval(ring);
-        const p = peer;
+        const p = peer || card.phone;          // the phone that is connected, or the one being called back
         drop();
         if (p) wire.send('LEAVE', p, { why: 'closed' });
         wire.close();
@@ -225,13 +227,16 @@ const Link = {
 
   /**
    * The phone's side: call the computer and send it the camera picture. getTrack() returns the
-   * current camera track.
-   * on.state(name): opening | calling | nohost | connecting | connected | stalled | lost | offline | ended | replaced | gaveup
+   * current camera track, or a promise of it: the camera is off between walks, and is switched on
+   * again for a call.
+   * on.state(name): opening | calling | nohost | connecting | connected | stalled | lost | offline | ended | replaced | gaveup | nocamera
    * on.order(obj): an instruction from the computer, such as { op: 'rec', on: true, id }
    */
   guest(target, getTrack, on) {
     const id = 'gp-' + randomChars(12);
-    let pc = null, sid = '', sender = null, timer = 0, idle = 0, done = false, since = Date.now(), ready = false, early = [], wasUp = false, standby = false, chan = null, late = null;
+    let pc = null, sid = '', sender = null, timer = 0, idle = 0, done = false, since = Date.now(), ready = false, early = [], wasUp = false, standby = false, chan = null, late = null, calls = 0;
+    let passive = '';        // while on standby, what the phone is waiting as: 'ended', 'gaveup' or 'nocamera'
+    let coming = 0;          // the call (by its number) that is waiting for the camera to come on, if one is
     const drop = () => {
       clearTimeout(timer);
       if (pc) { pc.onicecandidate = pc.onconnectionstatechange = null; try { pc.close(); } catch (e) { /* already closed */ } }
@@ -240,13 +245,20 @@ const Link = {
       late = null;
     };
     const ended = () => { if (wasUp) { wasUp = false; since = Date.now(); } };
-    // While resting (told to wait, or given up) the phone can still be called back by the computer.
-    // After a long rest it lets go of the line altogether.
-    const rest = () => { clearTimeout(idle); idle = setTimeout(() => { if (done) return; done = true; drop(); wire.close(); on.state('gaveup'); }, STANDBY_MS); };
+    // On standby (told to wait, given up, or unable to switch its camera on unasked) the phone stops
+    // calling by itself. It can still be called back by the computer, or sent off again by a tap.
+    // After a long wait it lets go of the line altogether.
+    const rest = (state) => {
+      standby = true; passive = state;
+      calls++;                 // a call still waiting for its camera is called off
+      on.state(state);
+      clearTimeout(idle);
+      idle = setTimeout(() => { if (done) return; done = true; drop(); wire.close(); on.state('gaveup'); }, STANDBY_MS);
+    };
     const later = (ms) => {
       clearTimeout(timer);
       if (done || standby) return;
-      if (Date.now() - since > GIVE_UP_MS) { drop(); on.state('gaveup'); rest(); return; }
+      if (Date.now() - since > GIVE_UP_MS) { drop(); rest('gaveup'); return; }
       timer = setTimeout(call, ms);
     };
     async function sharpen(s) {
@@ -257,10 +269,15 @@ const Link = {
       clearTimeout(idle);
       drop();
       if (!wire.ready) return;        // the line's own retry calls again when it is back
+      const turn = coming = ++calls;
+      let track = null;
+      try { track = await getTrack(); } catch (e) { track = null; }
+      if (coming === turn) coming = 0;
+      if (done || turn !== calls) return;             // stopped, called off, or overtaken by another call, while the camera was coming on
+      if (!track) { rest('nocamera'); return; }       // the phone wants a tap before its camera comes on: wait for that
+      if (!wire.ready) return;
       const my = sid = randomChars(8);
       const mine = pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      const track = getTrack();
-      if (!track) { drop(); return; }
       try { track.contentHint = 'motion'; } catch (e) { /* a hint only */ }
       const shot = track.getSettings ? track.getSettings() : {};
       sender = mine.addTrack(track, new MediaStream([track]));
@@ -295,12 +312,20 @@ const Link = {
       } catch (e) { if (pc === mine) { on.state('lost'); later(RETRY_MS); } }
     }
     const wire = Wire(SERVICES, id, randomChars(12), target.secret, {
-      up: () => { if (!standby && (!pc || pc.connectionState !== 'connected')) call(); },
+      // Back on the line. A phone on standby says again what it is waiting for (it said "offline" meanwhile).
+      up: () => { if (standby) on.state(passive); else if (!pc || pc.connectionState !== 'connected') call(); },
       down: () => { if (!pc || pc.connectionState !== 'connected') on.state('offline'); },
       refused: () => on.state('offline'),
       message: async (type, src, p) => {
         if (src !== target.id) return;
-        if (type === 'OFFER' && p.ring) { standby = false; since = Date.now(); on.state('calling'); await call(); }
+        if (type === 'OFFER' && p.ring) {
+          if (standby && passive === 'nocamera') return;        // it has asked for a tap; calling again would not switch the camera on
+          if (coming && coming === calls) return;               // its camera is coming on for a call already: that call answers this ring too
+          standby = false; since = Date.now(); on.state('calling');
+          // Not waited for: a camera can take seconds to come on (the phone may ask its owner first),
+          // and what the computer says meanwhile, such as that it has closed again, must not queue behind that.
+          call();
+        }
         else if (type === 'ANSWER' && pc && p.sid === sid && p.sdp && !ready) {       // the first answer to a call is the one that counts
           const mine = pc;
           try {
@@ -321,7 +346,7 @@ const Link = {
           if (!p.why) { if (!standby && (!pc || pc.connectionState !== 'connected')) { on.state('nohost'); later(RETRY_MS); } return; }
           ended(); drop();
           if (p.why === 'replaced') { done = true; wire.close(); on.state('replaced'); }
-          else if (p.why === 'closed') { standby = true; on.state('ended'); rest(); }
+          else if (p.why === 'closed') rest('ended');
           else { on.state('lost'); later(RETRY_MS); }
         }
       },
@@ -416,7 +441,9 @@ function initPhone(target) {
   document.title = 'Gait Tracker camera';
   const view = $('#view-phone'), video = $('#p-video'), pill = $('#p-state'), card = $('#p-card'), bar = $('#p-bar'), errBox = $('#p-err'), hint = $('#p-hint'), again = $('#p-again');
   view.hidden = false;
-  let stream = null, link = null, facing = 'environment', lock = null;
+  // resting: the camera is switched off on purpose, between walks. The page stays ready to be called back.
+  // needed: whether it should be on right now. A camera takes a moment to come on, and may no longer be needed when it has.
+  let stream = null, link = null, facing = 'environment', lock = null, resting = false, comingOn = null, needed = false;
   const WORDS = {
     opening: 'Getting ready to pair…',
     calling: 'Looking for the computer…',
@@ -428,10 +455,14 @@ function initPhone(target) {
     offline: 'No pairing service can be reached from this phone. Trying again…',
     nonet: 'This phone is offline. Check its Wi-Fi or mobile data. Trying again…',
     blocked: 'This phone is online, but something is stopping it from reaching the pairing services. Switch off any VPN or content blocker for this page, or try another network. Trying again…',
-    ended: 'The computer closed its camera. This phone reconnects when it opens again.',
+    ended: 'The camera is off. It comes back on when the computer records another walk. Keep this page open.',
     replaced: 'Another phone took over as the camera.',
-    gaveup: 'The computer did not answer. Scan the code on the computer again, or press Try again.',
+    gaveup: 'The computer did not answer, so the camera is off. Scan the code on the computer again, or press Try again.',
+    nocamera: 'The computer is ready for another walk. Press Turn the camera on.',
+    camfail: 'The camera could not be switched on. Allow the camera for this page and close other apps that use it, then press Turn the camera on.',
   };
+  // What the button under the message does in each state that has one.
+  const AGAIN = { gaveup: 'Try again', nocamera: 'Turn the camera on', ended: 'Turn the camera on', camfail: 'Turn the camera on' };
   let shown = '';
   const show = (state) => {
     // With no pairing service in reach, find out whether the phone is offline altogether and say which it is.
@@ -439,9 +470,10 @@ function initPhone(target) {
     if (state === 'offline' && shown === 'offline') return;            // said already; each failed attempt reports again
     shown = state;
     pill.textContent = WORDS[state] || '';
-    pill.dataset.tone = state === 'connected' ? 'on' : (state === 'gaveup' || state === 'replaced' || state === 'offline') ? 'off' : 'wait';
+    pill.dataset.tone = state === 'connected' ? 'on' : (state === 'gaveup' || state === 'replaced' || state === 'offline' || state === 'camfail') ? 'off' : 'wait';
     pill.hidden = !WORDS[state];
-    again.hidden = state !== 'gaveup';
+    again.hidden = !AGAIN[state];
+    if (AGAIN[state]) again.textContent = AGAIN[state];
   };
   const fail = (text) => { errBox.textContent = text; errBox.hidden = false; };
   // The computer asks for each walk to be recorded here as well: the phone's own recording is
@@ -485,7 +517,7 @@ function initPhone(target) {
     showTilt();
   }
   function showTilt() {
-    const t = tiltNow, on = !!t && !!stream;
+    const t = tiltNow, on = !!t && !!stream && !resting;
     levelBox.hidden = !on;
     if (!on) return;
     const off = Math.abs(t.roll), fine = off <= 1;
@@ -536,27 +568,59 @@ function initPhone(target) {
     video.srcObject = stream;
     video.play().catch(() => {});
     card.hidden = true; bar.hidden = false; hint.hidden = false;
+    needed = true;
     awake();
     connect();
   }
+  const flipBtn = $('#p-flip');
+  /* A camera that nobody is using is switched off: when the computer has finished with a walk, when it
+     stops answering, or when another phone takes over. The page stays open and can be called back. */
+  function cameraOff() {
+    needed = false;
+    if (!stream || resting) return;
+    endTake(null);
+    resting = true;
+    stream.getTracks().forEach((t) => t.stop());
+    video.srcObject = null;
+    flipBtn.hidden = true; hint.hidden = true; levelBox.hidden = true;
+  }
+  /** The camera's picture for a call to the computer, switching the camera back on if it was off.
+      Resolves to nothing if the page was stopped meanwhile; fails if the phone wants a tap first. */
+  async function cameraTrack() {
+    if (!stream) return null;
+    needed = true;
+    if (!stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+      if (!comingOn) comingOn = camera().finally(() => { comingOn = null; });
+      const next = await comingOn;
+      // Stopped, or told to wait again, while the camera was coming on: it goes straight off.
+      if (!stream || !needed) { next.getTracks().forEach((t) => t.stop()); return null; }
+      if (stream !== next) { stream = next; video.srcObject = next; video.play().catch(() => {}); }
+    }
+    if (resting) { resting = false; flipBtn.hidden = false; hint.hidden = false; showTilt(); }
+    return stream.getVideoTracks()[0];
+  }
   function connect() {
     if (link) link.close();
-    link = Link.guest(target, () => stream.getVideoTracks()[0], { state: (s) => { show(s); if (s === 'connected') tiltSent = null; }, order });
+    link = Link.guest(target, cameraTrack, { state: (s) => {
+      if (s === 'ended' || s === 'gaveup' || s === 'replaced' || s === 'nocamera') cameraOff();
+      show(s);
+      if (s === 'connected') tiltSent = null;
+    }, order });
   }
   function stop() {
     endTake(null);
     if (link) link.close();
     link = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
-    stream = null;
+    stream = null; resting = false; needed = false;
     video.srcObject = null;
     stopTilt();
     try { if (lock) lock.release(); } catch (e) { /* already released */ }
     lock = null;
-    card.hidden = false; bar.hidden = true; hint.hidden = true; pill.hidden = true; again.hidden = true;
+    card.hidden = false; bar.hidden = true; hint.hidden = true; pill.hidden = true; again.hidden = true; flipBtn.hidden = false;
   }
   async function flip() {
-    if (!stream) return;
+    if (!stream || resting) return;
     facing = facing === 'environment' ? 'user' : 'environment';
     try {
       let next;
@@ -576,15 +640,24 @@ function initPhone(target) {
   }
   $('#p-start').addEventListener('click', start);
   $('#p-stop').addEventListener('click', stop);
-  $('#p-flip').addEventListener('click', flip);
-  again.addEventListener('click', () => { if (!stream) return; if (link && !link.over) link.retry(); else connect(); });
+  flipBtn.addEventListener('click', flip);
+  again.addEventListener('click', async () => {
+    if (!stream) return;
+    // The camera is switched on here, from the tap itself: some phones only allow it when a person asks.
+    if (resting) { try { await cameraTrack(); } catch (e) { show('camfail'); return; } }
+    if (!stream) return;
+    if (link && !link.over) link.retry(); else connect();
+  });
   document.addEventListener('visibilitychange', async () => {
     if (document.hidden || !stream) return;
     awake();
-    // Phones stop the camera while the page is in the background; start it again on return.
-    if (stream.getVideoTracks()[0].readyState === 'ended') {
-      try { const next = await camera(); stream = next; video.srcObject = next; video.play().catch(() => {}); if (link) { await link.swap(next.getVideoTracks()[0]); link.retry(); } } catch (e) { stop(); }
+    // Phones stop the camera while the page is in the background; start it again on return,
+    // unless it is off on purpose between walks.
+    if (!resting && stream.getVideoTracks()[0].readyState === 'ended') {
+      try { const track = await cameraTrack(); if (track && link) { await link.swap(track); link.retry(); } } catch (e) { stop(); }
     }
   });
-  window.GaitTrackerPhone = { get state() { return pill.textContent; }, get level() { return tiltNow; }, get services() { return link ? link.services : []; } };
+  window.GaitTrackerPhone = { get state() { return pill.textContent; }, get level() { return tiltNow; }, get services() { return link ? link.services : []; },
+    /** Whether the phone's camera is running: it is off between walks. */
+    get cameraOn() { return !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live'); } };
 }

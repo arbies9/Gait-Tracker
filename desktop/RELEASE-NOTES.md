@@ -2,6 +2,12 @@ Gait Tracker as a desktop app for Windows and Mac. It is the same tool as the we
 
 **Gait Tracker is a tool and can make mistakes. Check its numbers against the video and your own judgement before relying on them. It is not a medical device.**
 
+## New in 0.2.3
+
+The camera is switched off as soon as a walk has been recorded, instead of staying on while the results are looked at. A camera on the computer stops and its light goes out. A phone turns its own camera off and waits, with its page open. **Record another walk** switches the same camera back on with its calibration kept, and calls the phone back with nothing to scan again. If the phone asks first, tap **Turn the camera on** there.
+
+The slider under the picture now moves the replay to the place you drag it to. Until now it only paused it.
+
 ## New in 0.2.2
 
 The name at the top is drawn in the two colours the legs are drawn in: "Gait" in one, "Tracker" in the other. Nothing else changes.

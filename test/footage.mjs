@@ -63,6 +63,8 @@ try {
   check('the box for the copy with tracking can be unticked and stays so', await page.evaluate(() => localStorage.getItem('gait-tracker/tracked')) === '0');
   await page.locator('#scrub').evaluate((el) => { el.value = '4'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.waitForTimeout(700);
+  const held = await page.evaluate(() => ({ video: +document.querySelector('#video').currentTime.toFixed(2), clock: document.querySelector('#clock').textContent, paused: document.querySelector('#video').paused }));
+  check('the slider moves the footage to the place asked for, and holds it there', Math.abs(held.video - 4) < 0.1 && held.clock === '4.0 s' && held.paused, JSON.stringify(held));
   await page.locator('#stage').screenshot({ path: '/home/claude/gait/test/shots/footage-2-overlay.png' });
 
   // with saving switched off, nothing is written until asked

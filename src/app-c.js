@@ -14,7 +14,7 @@ function shapeStage(W, H) {
 /* The camera session, while one is open.
    kind: 'local' (a camera this computer can see) or 'phone' (a phone sending its picture).
    mode: 'starting', 'pair' (waiting for a phone), 'live', or 'review' (looking at the walk just
-   recorded; the camera stays connected so the next walk needs no setting up). */
+   recorded; the camera is switched off, and Record another walk opens it again). */
 let cam = null;
 let camList = [];          // cameras this computer can see: [{ id, label }]
 let liveRun = 0;           // goes up whenever the live loop must stop or restart
@@ -40,7 +40,8 @@ function newCam(kind) {
   return { kind, mode: 'starting', stream: null, ready: false, recording: false, frames: [], t0: null, lastT: -Infinity, recAt: 0, W: 0, H: 0, refW: 0, refH: 0,
     deviceId: '', label: '', clock: {}, link: null, pair: null, up: false, net: null, longs: [], fullLong: 0, own: null, shot: null,
     // cal: this camera position's calibration. level: how a phone says it is held, and levels: its readings during a walk.
-    cal: null, calRestored: false, calMoved: false, calLooked: false, farCount: 0, level: null, levelNone: false, levels: [], levelAtStart: null,
+    // resume: set when the camera was only switched off between two walks and is opened again for the next.
+    cal: null, calRestored: false, calMoved: false, calLooked: false, farCount: 0, level: null, levelNone: false, levels: [], levelAtStart: null, resume: null,
     stat: { ticks: [], shown: [], body: [], live: null, liveAt: 0, liveCost: 0, paintAt: 0 } };
 }
 
@@ -79,7 +80,7 @@ function renderStage() {
   } else if (cam && cam.mode === 'review') {
     acts.push(b('Record another walk', 'primary', () => recordAgain()));
     if (canMark) acts.push(calibrate(false));
-    acts.push(b('Close camera', '', () => closeCamera()));
+    acts.push(b('Back to the start', '', () => closeCamera()));       // the camera itself is already off
     if (S.result) acts.push(seeResults());
   } else if (cam) {
     acts.push(b('Close camera', '', () => closeCamera()));
@@ -374,22 +375,26 @@ function renderPair() {
     box.replaceChildren(el('div', { class: 'pair-text' }, el('h3', { text: blocked[0] }), blocked.slice(1).map((t) => el('p', { text: t }))));
     return;
   }
-  if (box.dataset.url !== p.url) {            // built once for each code; after that only the status line changes
-    box.dataset.url = p.url;
+  const key = (p.back ? 'back ' : '') + p.url;
+  if (box.dataset.url !== key) {              // built once for each code; after that only the status line changes
+    box.dataset.url = key;
     const copy = () => { try { navigator.clipboard.writeText(p.url).then(() => toast('Link copied. Open it on the phone.'), () => toast('Copying is blocked here. Scan the code instead.')); } catch (e) { toast('Copying is blocked here. Scan the code instead.'); } };
     box.replaceChildren(
       el('div', { class: 'pair-code' }, qrSvg(p.url, 'Code that opens the camera page on a phone')),
       el('div', { class: 'pair-text' },
-        el('h3', { text: 'Use a phone as the camera' }),
-        el('ol', {},
-          el('li', { text: 'Open the Camera app on the phone, point it at this code and tap the link that appears.' }),
-          el('li', { text: 'On the phone, tap Start the camera and allow camera use.' }),
-          el('li', { text: 'Stand the phone at hip height, side-on to the walkway.' })),
+        el('h3', { text: p.back ? 'Calling the phone back' : 'Use a phone as the camera' }),
+        p.back ? [
+          el('p', { text: 'The phone that was paired before is being called, and its camera comes back on by itself. Nothing needs scanning again.' }),
+          el('p', { text: 'If its picture is not here after a few seconds, wake the phone and, on its camera page, tap Turn the camera on or Try again. If that page was closed, scan this code again.' })]
+          : el('ol', {},
+            el('li', { text: 'Open the Camera app on the phone, point it at this code and tap the link that appears.' }),
+            el('li', { text: 'On the phone, tap Start the camera and allow camera use.' }),
+            el('li', { text: 'Stand the phone at hip height, side-on to the walkway.' })),
         el('p', { class: 'pair-status', id: 'pair-status', role: 'status' }),
         el('div', { class: 'pair-more' },
           el('button', { class: 'btn small', type: 'button', text: 'Copy the link', on: { click: copy } }),
           el('button', { class: 'btn quiet small', type: 'button', text: 'New code', on: { click: () => openPhone(true) } })),
-        el('p', { text: 'Nothing is installed on the phone: the link opens a camera page in its browser. Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this ' + (CONFIG.desktop ? 'window' : 'tab') + ' is closed.' })));
+        p.back ? null : el('p', { text: 'Nothing is installed on the phone: the link opens a camera page in its browser. Both devices need the internet to find each other. The picture then travels straight from the phone to this computer and is not stored. The code stops working when this ' + (CONFIG.desktop ? 'window' : 'tab') + ' is closed.' })));
   }
   $('#pair-status').textContent = (p.state === 'offline' && PAIR_WORDS[p.net]) || PAIR_WORDS[p.state] || '';
 }
@@ -422,6 +427,7 @@ function openPhone(renew) {
       clip: (c) => { if (pendingClip && pendingClip.id === c.id) pendingClip.done(c.blob); },
     }, renew === true);
     me.pair.url = me.link.url;
+    me.pair.back = me.link.known;        // a phone paired earlier in this tab is being called back: nothing to scan
     // The desktop app sends phones to a web page. If that page is not there, say so instead of showing a code that leads nowhere.
     if (PHONE_PAGE) fetch(PHONE_PAGE, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : ''), () => null).then((text) => {
       if (text === null || /Gait Tracker/.test(text) || cam !== me || me.mode !== 'pair') return;       // null: no answer at all; the pairing status covers being offline
@@ -439,6 +445,7 @@ function linkState(me, s, detail) {
   else if (s === 'stalled') { if (me.mode === 'live') say('The phone’s picture is interrupted. Waiting for it to come back…'); }
   else if (s === 'failed' || s === 'left') {
     me.up = false; me.stream = null;
+    if (s === 'left') me.pair.back = false;       // the phone was stopped by hand: it is not there to be called back
     if (me.mode === 'live' || me.mode === 'starting') {
       if (me.recording && me.frames.length >= 20) { finishCamera(); say('The phone’s picture stopped, so the recording ended there.'); return; }
       me.recording = false; me.mode = 'pair'; liveRun++;
@@ -479,7 +486,8 @@ async function attach(me) {
     // A calibration made in the last twelve hours for this camera is picked up again, to be checked against the picture.
     me.calLooked = true;
     const kept = calShelf.get(camKey(me));
-    if (kept && sameShape(kept.aspect, me.W, me.H)) { me.cal = kept; me.calRestored = true; }
+    // Between two walks of one sitting the camera was only switched off: its calibration stands as it stood.
+    if (kept && sameShape(kept.aspect, me.W, me.H)) { me.cal = kept; me.calRestored = me.resume ? me.resume.calRestored : true; }
   } else if (me.cal && !sameShape(me.cal.aspect, me.W, me.H)) dropCal(me);
   me.mode = 'live';
   shapeStage(me.W, me.H);
@@ -648,6 +656,7 @@ function finishFootage(me) {
   let ownBlob, phoneBlob = null, waiting = false, timer = 0;
   const settle = () => {
     if (ownBlob === undefined || waiting || clip.state !== 'wait') return;
+    releaseCamera(me);                 // both recordings have ended: nothing needs the camera any more
     const blob = phoneBlob || ownBlob;
     clip.pct = null;
     if (!blob) clip.state = 'none';
@@ -801,11 +810,29 @@ function finishCamera() {
   const full = me.longs.reduce((a, b) => Math.max(a, b), me.fullLong || 0), soft = me.longs.filter((x) => x < 0.7 * full).length;
   S.capture = { frames, people: null, person: 0, W: me.refW, H: me.refH, duration: frames[frames.length - 1].t, softPct: Math.round(100 * soft / Math.max(1, me.longs.length)), clip, cal: calSnapshot(me) };
   S.source = { kind: 'camera', name: me.kind === 'phone' ? 'Phone camera' : 'Live camera' };
-  say('Walk measured from the live picture.');
+  say(WALK_DONE);
   compute();
   Replay.play(true);
 }
-/** Back from the results to the live picture; the camera was kept connected. */
+/* A camera that nobody is using is switched off. Once a walk is recorded and its footage is in
+   hand, the camera is let go of: a camera on this computer stops (its light goes out), and a phone
+   is told that the computer has finished, at which it turns its own camera off. Record another walk
+   opens the same camera again; its calibration is kept. */
+const WALK_DONE = 'Walk measured from the live picture.';
+function releaseCamera(me) {
+  if (cam !== me || me.mode !== 'review' || me.released) return;        // not if the next walk has already been started
+  me.released = true;
+  stayAwake(false);
+  const stream = me.stream;
+  if (me.kind === 'local') { if (stream) stream.getTracks().forEach((t) => t.stop()); }
+  else if (me.link) { me.link.close(); me.link = null; me.up = false; }
+  me.stream = null;
+  if (stream && ui.video.srcObject === stream) ui.video.srcObject = null;
+  // Say so, unless the status line has moved on to something else meanwhile.
+  if (ui.status.textContent === WALK_DONE) say(WALK_DONE + (me.kind === 'phone' ? ' The phone’s camera is off until the next walk.' : ' The camera is off until the next walk.'));
+}
+/** Back from the results to the live picture. The camera was switched off when the last walk was
+    done, so it is opened again: the same one, and a phone is called back. */
 function recordAgain() {
   const me = cam;
   if (!me || me.mode !== 'review') return;
@@ -816,6 +843,12 @@ function recordAgain() {
   me.frames = []; me.longs = []; me.t0 = null; me.recording = false;
   renderResults();
   if (me.kind === 'local' && me.gone) { openCamera(); return; }       // it was unplugged meanwhile: start afresh
+  if (me.released) {
+    const resume = { calRestored: me.calRestored };
+    if (me.kind === 'local') openCamera(me.deviceId); else openPhone();
+    if (cam && cam !== me) cam.resume = resume;
+    return;
+  }
   if (me.kind === 'phone' && !(me.stream && me.up)) { me.mode = 'pair'; shapeStage(0, 0); say(''); renderStage(); return; }
   me.mode = 'starting';
   renderStage();
@@ -1222,7 +1255,8 @@ function init() {
   for (const ev of ['play', 'seeked', 'pause', 'ended']) ui.video.addEventListener(ev, () => { if (!S.job && (!cam || cam.mode === 'review')) Replay.refresh(); });
   $('#play').addEventListener('click', () => Replay.play(!Replay.playing));
   $('#slow').addEventListener('click', () => Replay.setSlow(!Replay.slow));
-  $('#scrub').addEventListener('input', (e) => { Replay.play(false); Replay.seek(parseFloat(e.target.value)); });
+  // The place asked for is read first: pausing redraws the slider at the place the replay had reached.
+  $('#scrub').addEventListener('input', (e) => { const to = parseFloat(e.target.value); Replay.play(false); Replay.seek(to); });
   ui.camsel.addEventListener('change', (e) => { const v = e.target.value; if (v === '__phone') openPhone(); else openCamera(v === '__local' ? '' : v, v !== '__local'); });
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', async () => {
