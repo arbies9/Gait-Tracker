@@ -334,4 +334,4 @@ for (const x of results) {
   console.log(`  ${x.ok ? 'ok  ' : 'FAIL'} ${x.name.padEnd(48)} got ${String(got).padStart(9)}  want ${String(want).padStart(8)}${x.tol !== '' ? ' ±' + x.tol : ''} ${x.unit}`);
 }
 console.log(`\n${results.length - failed} of ${results.length} checks passed`);
-process.exit(failed ? 1 : 0);
+process.exitCode = failed ? 1 : 0;       // not process.exit: through a pipe that can cut the report short
