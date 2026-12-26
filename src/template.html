@@ -32,7 +32,7 @@
           <canvas id="burn" aria-hidden="true" hidden></canvas>
           <svg id="marks" class="marks" hidden></svg>
           <canvas id="loupe" class="loupe" aria-hidden="true" hidden></canvas>
-          <div class="empty" id="stage-empty"><strong>Start with a walking video or a live camera</strong>Choose a video of the patient walking, or watch a separate camera live. Everything is analysed on this device and nothing is uploaded.</div>
+          <div class="empty" id="stage-empty"><strong>Start with a video or a live camera</strong>Choose a video of the patient walking, on stairs or on an exercise bike, or watch a separate camera live. Everything is analysed on this device and nothing is uploaded.</div>
           <div class="rec" id="rec" hidden></div>
         </div>
         <div class="pair" id="pair" hidden></div>
@@ -86,6 +86,19 @@
               <input type="radio" name="side" id="side-both" value="both"><label for="side-both">Both</label>
               <input type="radio" name="side" id="side-none" value="none"><label for="side-none">None</label>
             </div>
+          </div>
+          <div class="field wide" role="radiogroup" aria-labelledby="l-act">
+            <span class="label" id="l-act">What is measured</span>
+            <div class="seg">
+              <input type="radio" name="activity" id="act-walk" value="walk"><label for="act-walk">Walking on the level</label>
+              <input type="radio" name="activity" id="act-stairs" value="stairs"><label for="act-stairs">Stairs</label>
+              <input type="radio" name="activity" id="act-cycle" value="cycle"><label for="act-cycle">Cycling</label>
+            </div>
+          </div>
+          <div class="field wide" id="field-step" hidden>
+            <label for="f-step">Height of one step in cm (optional)</label>
+            <input type="number" id="f-step" min="5" max="30" step="0.5" inputmode="decimal" placeholder="e.g. 17">
+            <span class="hint">Measured with a ruler, from the top of one step to the top of the next. Gives the climbing speed and checks the scale of the picture.</span>
           </div>
           <div class="field wide" role="radiogroup" aria-labelledby="l-cam">
             <span class="label" id="l-cam">Camera view</span>
@@ -164,6 +177,98 @@
         </ol>
       </div>
     </div>
+  </section>
+
+  <section class="section" id="guide-stairs">
+    <h2>Stairs</h2>
+    <p class="lede">Choose Stairs under Session details before measuring. Going up and coming down are measured apart. The camera has to stand still for the whole recording: on a tripod or a steady surface, not in a hand.</p>
+    <div class="cols" style="margin-top:8px">
+      <div>
+        <h3 style="margin-top:18px">From the side</h3>
+        <p class="note">For the pace, the stepping pattern, how long each foot stands on a step, and knee and hip movement.</p>
+        <div class="plan" aria-hidden="true">
+          <svg viewBox="0 0 420 190">
+            <path d="M70 150 h44 v-22 h44 v-22 h44 v-22 h44 v-22 h44 v-22 h60" fill="none" stroke="var(--ink)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+            <line x1="30" y1="150" x2="70" y2="150" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>
+            <path d="M118 96 l150 -75" fill="none" stroke="var(--axis)" stroke-width="1.5" stroke-dasharray="4 5"/>
+            <path d="M256 17 l14 3 l-8 12" fill="none" stroke="var(--axis)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <text x="150" y="42" text-anchor="middle">up, turn, and down again</text>
+            <text x="210" y="182" text-anchor="middle">camera beside the stairs, the whole flight in the picture</text>
+          </svg>
+        </div>
+        <ol class="steps">
+          <li>Stand the camera beside the stairs and square to them, looking straight across, not along them. Put it far enough back that the whole flight is in the picture, with the patient's head still in view on the top step and their feet in view on the floor. Turned by more than about 20 degrees, knee bend reads several degrees low.</li>
+          <li>Nothing may stand between the camera and the legs. Through a railing, even one you can see through, the body tracking loses the legs: it draws both on one leg, or along a bar. The page then gives the steps and the pace from the rise of the trunk, and nothing for either leg. If the open side of the stairs has a railing, or the stairs run between two walls, film from the foot of the stairs.</li>
+          <li>Start recording with the patient standing in front of the first step. Have them go up, turn round, and come down again at their usual pace, using the rail if they normally do.</li>
+          <li>Two or three trips up and down give steadier numbers than one. One flight holds only a few steps for each leg.</li>
+          <li>Each leg is measured best while it is the one nearer the camera. Going up, that is always the same leg, so film once from each side of the stairs if both legs matter equally.</li>
+          <li>Measure the height of one step with a ruler, from the top of one step to the top of the next, and enter it under Session details. It gives the climbing speed and checks the scale of the picture.</li>
+          <li>When calibrating, mark something that stands straight up, such as a door frame or the edge of a wall, so that trunk lean is measured against upright. Floor marks are not used on stairs.</li>
+        </ol>
+      </div>
+      <div>
+        <h3 style="margin-top:18px">From the foot of the stairs</h3>
+        <p class="note">For trunk lean and sway, pelvic tilt, the width between the feet, and how each knee lines up between hip and ankle.</p>
+        <div class="plan" aria-hidden="true">
+          <svg viewBox="0 0 420 190">
+            <path d="M150 150 h36 v-20 h36 v-20 h36 v-20 h36 v-20 h36 v-20 h50" fill="none" stroke="var(--ink)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+            <line x1="30" y1="150" x2="150" y2="150" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>
+            <rect x="46" y="112" width="18" height="18" rx="4" fill="var(--ink)"/>
+            <circle cx="68" cy="121" r="5" fill="var(--ink)"/>
+            <line x1="55" y1="130" x2="55" y2="150" stroke="var(--ink)" stroke-width="2"/>
+            <line x1="74" y1="118" x2="330" y2="38" stroke="var(--axis)" stroke-width="1"/>
+            <line x1="74" y1="124" x2="150" y2="148" stroke="var(--axis)" stroke-width="1"/>
+            <text x="56" y="100" text-anchor="middle">camera</text>
+            <text x="210" y="182" text-anchor="middle">about 3 m back, looking straight up the middle</text>
+          </svg>
+        </div>
+        <ol class="steps">
+          <li>Stand the phone upright (portrait) at the foot of the stairs, about three metres back from the first step (not nearer than two) and at about hip height, looking straight up the middle of the flight.</li>
+          <li>Start and stop the recording with the patient at the stairs. From this view, steps on the level floor cannot be told apart from steps on the stairs.</li>
+          <li>The patient goes up with their back to the camera and comes down facing it. Both are measured.</li>
+          <li>This view serves for about the first eight steps. Higher up, the steps close up in the picture and the feet are hidden by the steps below them.</li>
+          <li>Do not film from the top of the stairs: from there, going up would read as coming down.</li>
+          <li>Shorts make the knees easier to follow.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="callout"><strong>Stairs are measured more coarsely than level walking.</strong> A flight holds few steps, the patient is smaller in the picture, and the moment a foot is set down on a step is worked out, not seen. Read the pace, the stepping pattern and clear differences between the legs; treat differences smaller than about 0.1 seconds or 5 degrees as noise. How long each foot stands on a step depends on how sharp the video is, so compare it only between videos filmed alike. On one real recording, filmed through a railing, the steps and the pace read from the trunk matched a count made by hand; the timing of each foot has not yet been checked on real footage, and nothing here has been tested against a gait laboratory or pressure insoles.</p>
+  </section>
+
+  <section class="section" id="guide-cycle">
+    <h2>Cycling</h2>
+    <p class="lede">Choose Cycling under Session details before measuring. It is for a bike that stays where it is: an exercise bike, or the patient's own bike on a trainer. The camera has to stand still for the whole recording.</p>
+    <div class="cols" style="margin-top:8px">
+      <div>
+        <p class="note">For the pedalling rate turn by turn, and how the knee, hip and ankle of the leg toward the camera move through one turn of the pedals.</p>
+        <div class="plan" aria-hidden="true">
+          <svg viewBox="0 0 420 190">
+            <line x1="40" y1="150" x2="380" y2="150" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="150" cy="112" r="22" fill="none" stroke="var(--ink)" stroke-width="3"/>
+            <path d="M150 112 L128 62 M116 60 h28 M150 112 L196 60 l14 -6 M120 150 L150 112 L176 150" fill="none" stroke="var(--ink)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="150" cy="112" r="3.5" fill="var(--ink)"/>
+            <rect x="322" y="96" width="28" height="18" rx="4" fill="var(--ink)"/>
+            <circle cx="318" cy="105" r="5" fill="var(--ink)"/>
+            <line x1="336" y1="114" x2="336" y2="150" stroke="var(--ink)" stroke-width="2"/>
+            <line x1="312" y1="102" x2="196" y2="40" stroke="var(--axis)" stroke-width="1"/>
+            <line x1="312" y1="108" x2="186" y2="148" stroke="var(--axis)" stroke-width="1"/>
+            <text x="336" y="86" text-anchor="middle">camera</text>
+            <text x="210" y="182" text-anchor="middle">beside the bike, level with the saddle, 2 to 3 m away</text>
+          </svg>
+        </div>
+      </div>
+      <div>
+        <ol class="steps">
+          <li>Stand the camera beside the bike and square to it, at about the height of the saddle and two to three metres away. Hold the phone upright (portrait). The whole rider has to be in the picture, from the head down to the foot at the bottom of the pedal's circle.</li>
+          <li>Only the leg toward the camera is measured. The other leg is hidden behind the bike for most of every turn. Film once from each side of the bike to measure both legs.</li>
+          <li>Record 20 seconds or more of steady pedalling. Start recording once the patient is pedalling at the rate they can keep up.</li>
+          <li>Keep the saddle height, the resistance and the foot's place on the pedal the same from visit to visit, and write them in the note. The knee and hip angles change with the saddle height, and the rate with the resistance.</li>
+          <li>Shorts, and a shoe that shows where the foot points, make the knee and ankle easier to follow. Nothing should stand between the camera and the leg: move a water bottle, a towel or a side table out of the way.</li>
+          <li>When calibrating, mark something that stands straight up, such as a door frame, so that trunk lean is measured against upright. Floor marks are not used for cycling.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="callout"><strong>The angles are the ones the picture shows from the side.</strong> With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The turns counted on one real recording matched a separate count made without the tracking model, but the angles have not been checked against a motion laboratory, and not on prosthetic limbs. Compare a patient with their own earlier recordings on the same bike.</p>
   </section>
 
   <section class="section">
@@ -253,6 +358,8 @@
     <p class="lede">Gait Tracker follows a published way of reading walking from ordinary video. A foot is counted as landing when its ankle is furthest ahead of the pelvis and as lifting off when it is furthest behind. The rule comes from motion-capture laboratories (<a href="https://doi.org/10.1016/j.gaitpost.2007.07.007" rel="noopener">Zeni and colleagues, 2008</a>) and is applied here to the ankle, as later video studies have done.</p>
     <p class="lede">When that rule was applied to side-view video of adults without amputation, using a similar body-tracking model, timing came out on average within about 0.02 seconds of a motion-capture laboratory, step length within about 5 cm, and hip and knee angles within about 4 to 6 degrees (<a href="https://doi.org/10.1371/journal.pcbi.1008935" rel="noopener">Stenum and colleagues, 2021</a>).</p>
     <p class="lede">Prosthetic limbs are harder. In a clinic study of prosthesis users, an off-the-shelf tracking model usually followed the prosthesis but lost the ankle more often with higher-level and bilateral amputations, sometimes followed a nearby therapist, and occasionally counted false steps when a cane or crutches were used (<a href="https://doi.org/10.1038/s41598-024-53217-7" rel="noopener">Cimorelli and colleagues, 2024</a>).</p>
+    <p class="lede">Stairs are read differently, because there is no such rule for them. A foot that bears weight stands still on its step, so the toes of each foot are followed from one resting place to the next; how high each resting place is gives the steps. The moments a foot leaves one step and lands on the next are worked out from the part of its move that the video shows clearly. The steps are also counted from the trunk, which rises once for each step, and that count stands alone where the legs cannot be followed. There is very little published stair-walking data, from laboratories or from video, to compare the results with.</p>
+    <p class="lede">Cycling is read from the path of the ankle toward the camera. On a bike that stays in place the ankle goes round and comes back to where it began, so one turn of the pedals runs from one moment it is at its highest to the next, and the knee, hip and ankle angles are laid over one another turn by turn. The leg behind the bike cannot be seen and is not measured.</p>
     <p class="callout"><strong>Gait Tracker itself has not been validated against a gait laboratory.</strong> Play the video back and check that the coloured skeleton sits on the patient and that the bars under the feet appear when the feet are on the ground. Use the numbers to follow one patient over time rather than as absolute measurements, and treat differences smaller than about 0.03 seconds or 5 degrees as noise. It is not a medical device.</p>
     <p class="lede">That is why every screen, every tracking video and every Excel file from Gait Tracker carries the same line: it is a tool and can make mistakes. A reading that does not match what you see when you watch the patient walk is a reason to check the video, the calibration and the tracking, not a finding.</p>
   </section>

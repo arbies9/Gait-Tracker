@@ -129,13 +129,15 @@ wb = openpyxl.load_workbook('${hist}'); wv = openpyxl.load_workbook('${hist}', d
 rep = wb['Progress']; ses = wv['Sessions']
 head = [c.value for c in ses[1]]
 print(json.dumps({'texts': [str(c.value) for row in rep.iter_rows() for c in row if c.value is not None], 'pics': [[round(im.anchor.ext.width / 9525), round(im.anchor.ext.height / 9525)] for im in rep._images],
-  'head': head, 'rows': [[r[0], str(r[1])[:10], r[head.index('Cadence (steps/min)')], r[head.index('Step time (s), left leg')], r[6]] for r in ses.iter_rows(min_row=2, values_only=True) if r[0] and r[1]],
+  'head': head, 'rows': [[r[0], str(r[1])[:10], r[head.index('Cadence (steps/min)')], r[head.index('Step time (s), left leg')], r[head.index('Note')]] for r in ses.iter_rows(min_row=2, values_only=True) if r[0] and r[1]],
   'breaks': len(rep.row_breaks.brk), 'fonts': sorted({c.font.name for row in rep.iter_rows() for c in row if c.value is not None})}, default=str))`);
   const HT = hbook.texts.join(' \n ');
+  // A session on stairs or on an exercise bike has no walking cadence: an empty cell on the sheet, nothing on the page.
+  const same = (a, b) => (a == null && b == null) || a === b;
   check('History: the count of changes and every measure’s row, as the page words them', hbook.texts.includes(hshown.sum) && hshown.rows.length > 5 && hshown.rows.every(([name, to, call]) => HT.includes(name) && HT.includes(to) && HT.includes(call)), hshown.sum);
   const charts = hbook.pics.filter((p) => p[0] >= 864).length, sparks = hbook.pics.filter((p) => p[0] === 124).length;
   check('History: a small line for every row and a chart for every measure the page offers', sparks === hshown.rows.length && charts === hshown.measures.length && hshown.measures.every((m) => hbook.texts.includes(m + ' over time')), sparks + ' small lines, ' + charts + ' charts');
-  check('History: every saved session with its numbers, dates as dates', hbook.rows.length === hshown.sessions.length && hshown.sessions.every((x) => hbook.rows.some((r) => r[0] === x[0] && r[1] === x[1] && r[2] === x[2] && r[3] === x[3] && (r[4] || '') === (x[4] || ''))) && hbook.fonts.join() === 'Arial', hbook.rows.length + ' sessions; ' + hbook.head.length + ' columns');
+  check('History: every saved session with its numbers, dates as dates', hbook.rows.length === hshown.sessions.length && hshown.sessions.every((x) => hbook.rows.some((r) => r[0] === x[0] && r[1] === x[1] && same(r[2], x[2]) && same(r[3], x[3]) && (r[4] || '') === (x[4] || ''))) && hbook.fonts.join() === 'Arial', hbook.rows.length + ' sessions; ' + hbook.head.length + ' columns');
   fs.copyFileSync(hist, path.join(OUT, 'history.xlsx'));
   // a patient with a single visit, and an awkward code
   await page.getByRole('button', { name: 'Measure', exact: true }).click();

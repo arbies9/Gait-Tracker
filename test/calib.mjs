@@ -334,7 +334,10 @@ if (!only || only === 'D') {
   await page.waitForSelector('#history-body .prows');
   const rowOf = (name) => page.evaluate((n) => { const r = [...document.querySelectorAll('#history-body .prow')].find((x) => x.querySelector('.p-link').textContent === n); return r ? r.innerText.replace(/\n+/g, ' | ') : ''; }, name);
   const notes = () => page.$$eval('#history-body .prog p.note', (els) => els.map((e) => e.textContent));
-  check('five example visits, all calibrated the same way: speed is compared in metres per second, with no remark', /m\/s/.test(await rowOf('Walking speed')) && (await notes()).length === 0 && (await page.locator('#history-body table tbody tr').allInnerTexts()).every((t) => /Distance and level/.test(t)), await rowOf('Walking speed'));
+  // The walks are calibrated for distance and level. On stairs and on an exercise bike no distance along the floor is used, so those say Level alone.
+  const listed = await page.locator('#history-body table tbody tr').allInnerTexts(), walks = listed.filter((t) => /Walk, /.test(t)), others = listed.filter((t) => !/Walk, /.test(t));
+  check('five example walks, all calibrated the same way: speed is compared in metres per second, with no remark', /m\/s/.test(await rowOf('Walking speed')) && (await notes()).length === 0 && walks.length === 5 && walks.every((t) => /Distance and level/.test(t)), await rowOf('Walking speed'));
+  check('the sessions on stairs and on the bike say Level: no distance along the floor is used there', others.length === 7 && others.every((t) => /\tLevel\t/.test(t) && !/Distance/.test(t)), others.length + ' rows: ' + (others[0] || '').replace(/\s+/g, ' ').slice(0, 80));
   // The first visit as a session saved before calibration existed: no record of one, lengths from height.
   await page.evaluate(() => { const S = window.GaitTracker.state, first = S.data.sessions.slice().sort((a, b) => a.date.localeCompare(b.date))[0]; delete first.cal; first.m.speedMps = +(first.m.speed * 0.859).toFixed(2); });
   await page.getByRole('button', { name: 'Measure', exact: true }).click();
@@ -344,7 +347,7 @@ if (!only || only === 'D') {
   check('and the page says why', said.some((t) => /Walking speed is compared in leg lengths here: these two visits were not scaled the same way/.test(t)), said.join(' / ').slice(0, 200));
   check('it also says the level was checked at only one of the two visits', said.some((t) => /The camera’s level was checked at the .* visit and not at the .* visit, so a change in trunk lean may come partly from the camera/.test(t)));
   const rows = await page.locator('#history-body table tbody tr').allInnerTexts();
-  check('the table shows None for the old session', /None/.test(rows[rows.length - 1]) && /Distance and level/.test(rows[0]), rows[rows.length - 1].replace(/\s+/g, ' ').slice(0, 90));
+  check('the table shows None for the old session', /None/.test(rows[rows.length - 1]) && /Distance and level/.test(rows.find((t) => /Walk, /.test(t))), rows[rows.length - 1].replace(/\s+/g, ' ').slice(0, 90));
   await page.selectOption('#h-metric', 'speedMps');
   await page.waitForSelector('#h-trend .plot svg circle');
   let chart = await page.evaluate(() => ({ sub: document.querySelector('#h-trend .chart-sub').textContent, hollow: [...document.querySelectorAll('#h-trend .plot svg circle')].filter((c) => c.getAttribute('fill') === 'var(--paper)').length, dots: document.querySelectorAll('#h-trend .plot svg circle').length }));

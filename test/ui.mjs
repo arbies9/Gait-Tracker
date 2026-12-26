@@ -97,7 +97,8 @@ await step('history shows the saved session and example history', async () => {
   await page.getByRole('button', { name: 'Add example history' }).click();
   await page.waitForSelector('#history-body figure.chart svg');
   const n = await page.locator('#history-body table tbody tr').count();
-  if (n !== 5) throw new Error('expected 5 example sessions, got ' + n);
+  // Five walks, three sessions on stairs and four on an exercise bike.
+  if (n !== 12) throw new Error('expected 12 example sessions, got ' + n);
   const metrics = await page.$$eval('#h-metric option', (o) => o.map((x) => x.textContent));
   console.log('     metrics offered: ' + metrics.length);
   await page.waitForTimeout(300);
@@ -123,7 +124,7 @@ await step('progress between visits is read correctly', async () => {
   console.log('     last two visits: ' + sum2.replace(/\n/g, ' '));
   if (!/4 weeks apart/.test(sum2)) throw new Error('second summary: ' + sum2);
   // A measure's name puts it on the chart below.
-  await page.locator('#history-body .prow .p-link', { hasText: 'Step time, difference' }).click();
+  await page.locator('#history-body .prow .p-link').filter({ hasText: /^Step time, difference between the legs$/ }).click();
   if (await page.inputValue('#h-metric') !== 'stepTimeDiff') throw new Error('chart did not switch');
   const title = await page.locator('#h-trend figure.chart h3').textContent();
   if (!/Step time, difference between the legs over time/.test(title)) throw new Error('chart title ' + title);

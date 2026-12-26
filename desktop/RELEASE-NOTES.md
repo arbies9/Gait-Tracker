@@ -2,6 +2,22 @@ Gait Tracker as a desktop app for Windows and Mac. It is the same tool as the we
 
 **Gait Tracker is a tool and can make mistakes. Check its numbers against the video and your own judgement before relying on them. It is not a medical device.**
 
+## New in 0.3.0
+
+Two more things can be measured besides walking on the level. Choose **Stairs** or **Cycling** under "What is measured" before choosing the video or recording.
+
+**Stairs.** Going up and coming down are measured apart: the number of steps, the pace in steps a minute, the stepping pattern (one foot to a step, or both feet to every step and which leg leads), how long each foot stands on a step, knee and hip bend, and trunk lean. Filmed from the foot of the stairs it gives the steps and the balance: trunk sway, pelvic tilt and the width between the feet. Enter the height of one step to get the climbing speed.
+
+The steps are counted a second time from the way the trunk rises, without the feet. Nothing may stand between the camera and the legs: through a railing the skeleton's legs do not stay on the patient's legs. The page then gives the steps and the pace from the trunk alone, gives nothing for either leg, and says so.
+
+**Cycling.** On an exercise bike filmed from the side: the pedalling rate and how even it is, the knee, hip and ankle through a turn of the pedals, and trunk lean. One recording measures the leg toward the camera. Film from the other side for the other leg.
+
+How far these have been checked: on simulated figures with known answers, and on one real recording each. On the real stairs recording the number of steps and the pace matched a count made by hand. Timing for each foot on stairs, and the joint angles on stairs and on the bike, have not been compared with another measurement. The Filming guide says how to film each.
+
+Sessions on stairs and on the bike are saved like walks. The History page names what each session measured, and the progress between two visits lists stairs and cycling under their own headings. The Excel files follow.
+
+Fixed: a height typed just before pressing **Save this session** made the first press do nothing. The first press now saves.
+
 ## New in 0.2.3
 
 The camera is switched off as soon as a walk has been recorded, instead of staying on while the results are looked at. A camera on the computer stops and its light goes out. A phone turns its own camera off and waits, with its page open. **Record another walk** switches the same camera back on with its calibration kept, and calls the phone back with nothing to scan again. If the phone asks first, tap **Turn the camera on** there.
@@ -50,4 +66,4 @@ No app is needed. Open the web page in the phone's browser.
 - Saved sessions are kept on the computer, in the app's own storage. Download a backup from the History page before moving to another computer.
 - Videos and Excel files go to the Downloads folder.
 - There is no automatic update. A newer version is installed the same way, over the old one, and keeps the saved sessions.
-- Each of these two files was built on GitHub's own Windows or Mac machine. The packaged app was then started there and tested itself: it measured a simulated walk, saved a session, made an Excel file, started the tracking engine with the network shut off, opened a camera, recorded footage and saved it.
+- Each of these two files was built on GitHub's own Windows or Mac machine. The packaged app was then started there and tested itself: it measured a simulated walk, a simulated flight of stairs and a simulated ride on an exercise bike, saved a session, made an Excel file, started the tracking engine with the network shut off, opened a camera, recorded footage and saved it.

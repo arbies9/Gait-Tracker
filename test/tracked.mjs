@@ -31,6 +31,7 @@ async function open() {
 }
 const status = (page) => page.locator('#status').textContent();
 const still = (file, t, out) => execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', file, '-frames:v', '1', out]);
+const until = async (fn, ms) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw new Error('waited ' + Math.round(ms / 1000) + ' s'); await new Promise((r) => setTimeout(r, 100)); } };
 /** How much of a picture is close to a given colour: the skeleton's blue and orange are not in the plain footage. */
 const share = (png, rgb) => +execFileSync('python3', ['-c', `
 from PIL import Image
@@ -119,7 +120,11 @@ print(json.dumps([str(c.value) for row in wb['Report'].iter_rows(max_row=16) for
     check('the live reading shows at once and stays on screen while the footage is measured', live.tiles > 0 && during.tiles === live.tiles && during.acts === 'Stop', during.status);
     await page.waitForFunction(() => { const S = window.GaitTracker.state; return S.job && S.job.copy; }, null, { timeout: 120000 });
     const second = await page.evaluate(() => { const S = window.GaitTracker.state, l = S.data.sessions; return { cadence: S.result.timing && S.result.timing.cadence, fps: S.result.quality.fps, n: l.length, saved: l[0].m.cadence, id: l[0].id, savedId: S.savedId, bar: document.querySelector('#savebar .msg').textContent, video: l[0].video }; });
-    check('then the reading from the footage takes over, every frame', second.fps > 26 && second.cadence > 94 && second.cadence < 103, 'cadence ' + second.cadence + ' at ' + second.fps + ' frames a second (live: ' + live.cadence + ' at ' + live.fps + ')');
+    // Every frame the footage has: on a computer with little to spare (this one has two processor cores and no graphics chip),
+    // the recording can hold fewer frames a second than the camera gave, and the second reading cannot find more than are there.
+    await until(() => saved.some((f) => !/_tracking/.test(f)), 20000);
+    const footage = probe(saved.find((f) => !/_tracking/.test(f))), footageFps = footage.frames / footage.duration;
+    check('then the reading from the footage takes over, every frame', second.fps > Math.min(26, 0.87 * footageFps) && second.cadence > 94 && second.cadence < 103, 'cadence ' + second.cadence + ' at ' + second.fps + ' frames a second; the footage holds ' + footageFps.toFixed(1) + ' a second (live: ' + live.cadence + ' at ' + live.fps + ')');
     check('the session saved from the live reading is brought up to date, not duplicated', second.n === 1 && second.id === first.id && second.saved === second.cadence && second.savedId === first.id && /^Saved for P-014/.test(second.bar), second.n + ' session, cadence ' + first.cadence + ' -> ' + second.saved + '; ' + second.bar);
     await page.waitForFunction(() => !window.GaitTracker.state.job, null, { timeout: 60000 });
     await page.waitForTimeout(1000);
@@ -128,9 +133,14 @@ print(json.dumps([str(c.value) for row in wb['Report'].iter_rows(max_row=16) for
     const plain = probe(saved.find((f) => !/_tracking/.test(f))), burnt = probe(saved.find((f) => /_tracking/.test(f)));
     console.log('     plain  ' + JSON.stringify(plain) + '\n     copy   ' + JSON.stringify(burnt));
     check('the copy covers the whole walk: same length and frames as the footage', !burnt.broken && burnt.codec === 'h264' && Math.abs(burnt.duration - plain.duration) < 0.25 && Math.abs(burnt.frames - plain.frames) <= 4 && burnt.width === plain.width && burnt.height > plain.height, burnt.frames + ' frames in ' + burnt.duration.toFixed(2) + ' s (footage: ' + plain.frames + ' in ' + plain.duration.toFixed(2) + ' s)');
-    const t = Math.min(6, plain.duration - 1);
-    still(saved.find((f) => /_tracking/.test(f)), t, OUT + '/B-copy.png'); still(saved.find((f) => !/_tracking/.test(f)), t, OUT + '/B-plain.png');
-    const blue = share(OUT + '/B-copy.png', [42, 120, 214]), blue0 = share(OUT + '/B-plain.png', [42, 120, 214]);
+    // Looked for at three moments, a third of the camera's 4.8-second loop apart: at any one moment the walker may be at the
+    // picture's edge, where the skeleton is drawn pale because that stretch of the walk is not measured.
+    let blue = -1, blue0 = 0;
+    for (const t of [6, 4.4, 2.8].map((x) => Math.min(x, plain.duration - 1))) {
+      still(saved.find((f) => /_tracking/.test(f)), t, OUT + '/B-copy-' + t + '.png'); still(saved.find((f) => !/_tracking/.test(f)), t, OUT + '/B-plain-' + t + '.png');
+      const b = share(OUT + '/B-copy-' + t + '.png', [42, 120, 214]);
+      if (b > blue) { blue = b; blue0 = share(OUT + '/B-plain-' + t + '.png', [42, 120, 214]); fs.copyFileSync(OUT + '/B-copy-' + t + '.png', OUT + '/B-copy.png'); }
+    }
     check('with the skeleton in it', blue > 0.0012 && blue0 < blue / 5, 'blue ' + (100 * blue).toFixed(2) + '% (footage ' + (100 * blue0).toFixed(2) + '%)');
     fs.copyFileSync(OUT + '/B-copy.png', SHOTS + '/tracked-B-frame.png');
     const end = await page.evaluate(() => ({ status: document.querySelector('#status').textContent, footage: document.querySelector('#footage').innerText, acts: [...document.querySelectorAll('#actions button')].map((b) => b.textContent).join() }));
