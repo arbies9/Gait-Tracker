@@ -243,6 +243,7 @@ body.phone-cam > header, body.phone-cam > main:not(#view-phone) { display: none 
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg input:checked + label { background: var(--ink); color: var(--paper); }
 .seg input:focus-visible + label { outline: 2px solid var(--p); outline-offset: -3px; }
+.seg input:disabled + label { opacity: 0.4; cursor: not-allowed; }
 
 /* ---------- results ---------- */
 .verdict { display: flex; gap: 12px; align-items: flex-start; margin-top: 14px; }
@@ -257,6 +258,7 @@ body.phone-cam > header, body.phone-cam > main:not(#view-phone) { display: none 
 .tile .v { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; margin-top: 2px; }
 .tile .v small { font-size: 15px; font-weight: 600; color: var(--ink-2); letter-spacing: 0; margin-left: 4px; }
 .tile .v small.deg { font-size: 22px; margin-left: 0; vertical-align: 0.3em; }
+.tile .v.word { font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; padding: 7px 0 6px; }
 .tile .d { font-size: 13px; color: var(--muted); margin-top: 2px; }
 .meters { display: grid; gap: 10px; margin-top: 14px; max-width: 460px; }
 .meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: 14px; align-items: baseline; }

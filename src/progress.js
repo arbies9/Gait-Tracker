@@ -18,6 +18,7 @@ function visitValue(visit, get) {
 
 const saved = (key) => (s) => (s.m || {})[key];
 const firstLimb = (key) => (s) => (s.m || {})[key + limbs(s.side).a];
+const secondLimb = (key) => (s) => (s.m || {})[key + limbs(s.side).b];
 const leanToFirst = (s) => { const v = (s.m || {}).leanSide; return isNum(v) ? (s.side === 'right' ? -v : v) : undefined; };
 const asPercent = (get) => (s) => { const v = get(s); return isNum(v) ? 100 * v : undefined; };
 
@@ -44,6 +45,32 @@ const PROGRESS = [
     { get: saved('stanceWidthCm'), unit: 'cm', d: 0, floor: 3, metric: 'stanceWidth' },
     { get: asPercent(saved('stanceWidth')), unit: '% of leg length', d: 0, floor: 3, metric: 'stanceWidth' }] },
 ];
+/* The same on stairs, going up and coming down apart. A quicker pace and legs that take more
+   equal turns are the usual aim; knee bend and trunk lean are reported without a verdict. */
+for (const [W, Way] of [['Up', 'Going up'], ['Down', 'Coming down']]) {
+  const pre = Way + ': ';
+  PROGRESS.push(
+    { stairs: true, label: pre + 'pace', hint: 'steps of the stairs each minute', better: 'up', alts: [{ get: saved('stPace' + W), unit: 'steps/min', d: 0, floor: 4, metric: 'stPace' + W }] },
+    { stairs: true, label: pre + 'step time, difference between the legs', better: 'even', side: 'longer on', words: ['more even', 'less even'], alts: [{ get: legDifference('stStepTime' + W), unit: '%', d: 0, floor: 15, metric: 'stStepTimeDiff' + W }] },
+    { stairs: true, label: pre + 'time on a step, difference between the legs', better: 'even', side: 'longer on', words: ['more even', 'less even'], alts: [{ get: legDifference('stStance' + W), unit: '%', d: 0, floor: 12, metric: 'stStanceDiff' + W }] },
+    { stairs: true, label: pre + 'peak knee bend', limb: true, better: null, alts: [{ get: firstLimb('stKneePeak' + W), unit: '°', d: 0, floor: 6, metric: 'stKneePeak' + W }] },
+    { stairs: true, label: pre + 'trunk forward lean', better: null, alts: [{ get: saved('stLeanFwd' + W), unit: '°', d: 1, floor: 2, metric: 'stLeanFwd' + W }] },
+    { stairs: true, label: pre + 'trunk sway, side to side', better: 'down', alts: [{ get: saved('stSway' + W), unit: '°', d: 1, floor: 1.5, metric: 'stSway' + W }] });
+}
+/* And on a bike. One recording measures the leg toward the camera, so each leg has rows of its own,
+   which show once that leg has been filmed at both visits. Nothing here is called better or worse
+   except a steadier rhythm: the rate depends on the resistance, and the right angles on the bike's set-up. */
+PROGRESS.push(
+  { cycle: true, label: 'Pedalling rate', hint: 'turns of the pedals each minute', better: null, alts: [{ get: saved('cyCadence'), unit: 'turns/min', d: 0, floor: 3, metric: 'cyCadence' }] },
+  { cycle: true, label: 'Change from turn to turn', hint: 'how much the time of a turn differs from the one before', better: 'down', alts: [{ get: saved('cyUneven'), unit: '%', d: 1, floor: 1.5, metric: 'cyUneven' }] });
+for (const [get, limb] of [[firstLimb, true], [secondLimb, 'b']]) {
+  PROGRESS.push(
+    { cycle: true, label: 'Knee bend at its most', limb, better: null, alts: [{ get: get('cyKneeTop'), unit: '°', d: 0, floor: 5, metric: 'cyKneeTop' }] },
+    { cycle: true, label: 'Knee bend at its least', limb, better: null, alts: [{ get: get('cyKneeBottom'), unit: '°', d: 0, floor: 5, metric: 'cyKneeBottom' }] },
+    { cycle: true, label: 'Hip range', limb, better: null, alts: [{ get: get('cyHipRange'), unit: '°', d: 0, floor: 5, metric: 'cyHipRange' }] },
+    { cycle: true, label: 'Ankle movement', limb, better: null, alts: [{ get: get('cyAnkleRange'), unit: '°', d: 0, floor: 5, metric: 'cyAnkleRange' }] });
+}
+PROGRESS.push({ cycle: true, label: 'Trunk forward lean on the bike', better: null, alts: [{ get: saved('cyLean'), unit: '°', d: 1, floor: 2, metric: 'cyLean' }] });
 const CALLS = {
   better: { word: 'Better', mark: '✓', tone: 'good' },
   worse: { word: 'Worse', mark: '!', tone: 'bad' },
@@ -103,7 +130,7 @@ function progressSection(mine, pickMetric) {
     pick('with the visit of', 'h-to', to, visits.slice(1).map(option), (v) => { S.history.to = v; S.history.from = v <= from ? dates[0] : from; renderHistory(); })));
 
   if (!rows.length) {
-    wrap.append(el('p', { class: 'lede', text: 'These two visits have no measure in common, most likely because one was filmed from the side and the other from the front. Pick two visits filmed the same way.' }));
+    wrap.append(el('p', { class: 'lede', text: 'These two visits have no measure in common, most likely because one was filmed from the side and the other from the front, or one was a walk and the other stairs or cycling. Pick two visits that measured the same thing, filmed the same way.' }));
     return wrap;
   }
   const count = (c) => rows.filter((r) => r.read.call === c).length;
@@ -117,9 +144,9 @@ function progressSection(mine, pickMetric) {
   const levelled = (v) => v.use.some(levelOf), leans = rows.some((r) => r.alt.metric === 'leanFwd' || r.alt.metric === 'leanSide');
   if (leans && levelled(va) !== levelled(vb)) wrap.append(el('p', { class: 'note', text: 'The camera’s level was checked at the ' + niceDate((levelled(va) ? va : vb).date) + ' visit and not at the ' + niceDate((levelled(va) ? vb : va).date) + ' visit, so a change in trunk lean may come partly from the camera.' }));
 
-  wrap.append(el('div', { class: 'prows', role: 'list' }, rows.map((r) => {
+  const list = (some) => el('div', { class: 'prows', role: 'list' }, some.map((r) => {
     const { row, alt, a, b, read } = r, c = CALLS[read.call];
-    const name = row.limb ? row.label + ', ' + L.A.toLowerCase() + ' leg' : row.label;
+    const name = row.limb ? row.label + ', ' + (row.limb === 'b' ? L.B : L.A).toLowerCase() + ' leg' : row.label;
     const detail = read.call === 'same' ? 'within about ' + amount(alt.floor, alt)
       : row.better === 'even' ? amount(read.delta, alt) + ' ' + row.words[read.delta < 0 ? 0 : 1]
       : (read.delta > 0 ? '+' : '−') + amount(read.delta, alt);
@@ -133,13 +160,20 @@ function progressSection(mine, pickMetric) {
       sparkline(r.series, from, to, row.better === 'even'),
       el('div', { class: 'p-vals' }, el('span', { text: shown(row, alt, a).replace(/ .*$/, '') }), el('span', { class: 'p-arrow', 'aria-hidden': 'true', text: '→' }), el('span', { class: 'sr', text: ' to ' }), el('b', { text: shown(row, alt, b) })),
       el('div', { class: 'p-call' }, el('span', { class: 'p-mark ' + c.tone, 'aria-hidden': 'true', text: c.mark }), el('div', {}, el('b', { text: c.word }), el('span', { class: 'p-under', text: detail }))));
-  })));
+  }));
+  // Walking on the level first, then the stairs under a heading of their own.
+  const level = rows.filter((r) => !r.row.stairs && !r.row.cycle), stairs = rows.filter((r) => r.row.stairs), bike = rows.filter((r) => r.row.cycle);
+  if (level.length) wrap.append(list(level));
+  if (stairs.length) wrap.append(el('h3', { class: 'sub', text: 'On stairs' }), list(stairs));
+  if (bike.length) wrap.append(el('h3', { class: 'sub', text: 'Cycling' }), list(bike));
 
   wrap.append(el('details', { class: 'method' },
     el('summary', { text: 'How these calls are made' }),
     el('p', { text: 'Each measure is compared between the two visits picked above. Where a visit has more than one saved session, their average is used, leaving out sessions with poor tracking when the visit has better ones. The small line beside each measure shows every visit, with the two compared visits as solid dots.' }),
     el('p', { text: 'A change is called only when it is bigger than a rough allowance for measuring error: 0.05 m/s for speed, 3 steps a minute for cadence, 5 points for differences between the legs (8 for step length), 3 points for double support, 1 point for stride variability, 5° for knee range and about 2° for trunk angles. Anything smaller is shown as no clear change. The allowances are working values, informed by published tests of video gait analysis and by this tool’s checks on simulated walkers. They have not been validated on patients.' }),
-    el('p', { text: 'Better means a move in the direction rehabilitation usually aims for: faster walking, smaller differences between the legs, less double support, a steadier rhythm, less trunk sway. Cadence, joint ranges, forward lean, pelvic tilt and stance width are reported as higher or lower without a verdict, because the right direction depends on the patient. Whether a change matters is a clinical judgement.' })));
+    el('p', { text: 'Better means a move in the direction rehabilitation usually aims for: faster walking, smaller differences between the legs, less double support, a steadier rhythm, less trunk sway. Cadence, joint ranges, forward lean, pelvic tilt and stance width are reported as higher or lower without a verdict, because the right direction depends on the patient. Whether a change matters is a clinical judgement.' }),
+    rows.some((r) => r.row.stairs) ? el('p', { text: 'On stairs, a quicker pace and legs that take more equal turns are read as better, with wider allowances: 4 steps a minute for pace, 12 points for differences between the legs and 6° for knee bend, because one or two flights hold few steps and a foot’s landing on a step is timed less exactly than on level ground. A change from one step at a time to foot over foot shows in the list of sessions, not here.' }) : null,
+    rows.some((r) => r.row.cycle) ? el('p', { text: 'On a bike, only a steadier rhythm from turn to turn is read as better. The pedalling rate and the knee, hip and ankle angles are reported as higher or lower without a verdict: the rate depends on the resistance, and the angles on the saddle height, so compare only recordings made on the same bike with the same settings. Each leg is compared with itself, from recordings where it was the leg toward the camera. The allowances are 3 turns a minute, 1.5 points for the change from turn to turn, and 5° for the angles.' }) : null));
   return wrap;
 }
 

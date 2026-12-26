@@ -352,5 +352,5 @@
     return { frames, width: W, height: H, fps: o.fps, truth, legMeters: o.legMeters, scene };
   }
 
-  return { simulate, DEFAULTS, BODY };
+  return { simulate, DEFAULTS, BODY, _internal: { makeRng, hermite, pitch } };
 });

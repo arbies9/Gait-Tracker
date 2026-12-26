@@ -57,10 +57,15 @@ function renderStage() {
   ui.burn.hidden = !(busy && S.job.copy);
   ui.player.hidden = !(S.capture && !busy && (!cam || cam.mode === 'review'));
   const L = limbs();
-  const keys = [
+  let keys = [
     el('span', { class: 'key', style: '--c:var(--p)' }, el('i'), L.A + ' leg' + (L.sided ? ' (' + (L.a === 'L' ? 'left' : 'right') + ')' : '')),
     el('span', { class: 'key', style: '--c:var(--i)' }, el('i'), L.B + ' leg' + (L.sided ? ' (' + (L.b === 'L' ? 'left' : 'right') + ')' : ''))];
-  if (!live) keys.push(el('span', { class: 'key' }, 'A bar under a foot means it was measured as on the ground'));
+  // A measured ride: one leg is in colour and the other is the thin broken line, so the key names them that way.
+  const ride = !live && S.form.activity === 'cycle' && S.result && S.result.ok && S.result.cycling ? S.result.cycling.leg : null;
+  if (ride) keys = [keys[ride === L.a ? 0 : 1]];
+  if (!live) keys.push(el('span', { class: 'key' }, ride ? 'The ' + (ride === L.a ? L.bLong : L.aLong) + ' leg is drawn as a thin broken line: the bike hides it, and it is not measured'
+    : S.form.activity === 'cycle' ? 'The leg away from the camera is drawn as a thin broken line: the bike hides it, and it is not measured'
+    : S.form.activity === 'stairs' ? (legsUnread() ? 'The legs could not be followed in this video, so nothing is measured from the legs drawn here' : 'A bar under a foot means it was measured as standing on a step or the floor') : 'A bar under a foot means it was measured as on the ground'));
   ui.keyline.replaceChildren(...keys);
   ui.keyline.hidden = (!S.capture && !live) || marking;
 
@@ -94,6 +99,9 @@ function renderStage() {
     acts.push(el('span', { style: 'flex-basis:100%;height:0' }));
     acts.push(b('Side-view example', 'quiet small', () => runExample('side')));
     acts.push(b('Front-view example', 'quiet small', () => runExample('front')));
+    acts.push(b('Stairs example', 'quiet small', () => runExample('stairsSide')));
+    acts.push(b('Stairs, from the foot', 'quiet small', () => runExample('stairsFront')));
+    acts.push(b('Cycling example', 'quiet small', () => runExample('cycle')));
   }
   ui.actions.replaceChildren(...acts);
   ui.actions.hidden = marking;
@@ -130,7 +138,29 @@ function resetSession(source) {
   Replay.reset();
   S.source = source; S.capture = null; S.result = null; S.savedId = null;
 }
-function compute() {
+/** The analysis for what the form says the recording shows: a walk on level ground, stairs, or a rider on a bike. */
+const analyse = (input, opts) => (S.form.activity === 'stairs' ? E.analyzeStairs(input, opts) : S.form.activity === 'cycle' ? E.analyzeCycling(input, opts) : E.analyze(input, opts));
+/* Leaving a field by pressing a button fires the field's change event before the press is over.
+   Rebuilding the page at that moment takes the button away from under the pointer, and the press
+   never becomes a click: the first press on Save after typing a height did nothing. So a rebuild
+   that a field asks for waits until a press that is under way has ended. The numbers themselves
+   are worked out at once, so that press on Save saves the new reading. On a touch screen the field
+   loses its place a moment after the finger lifts, so the wait runs a little past that. */
+let holdUntil = 0;
+const heldBack = [];
+function releaseHeld() { holdUntil = 0; for (const fn of heldBack.splice(0)) fn(); }
+function afterPress(fn) {
+  const now = performance.now();
+  if (now >= holdUntil) { fn(); return; }
+  if (!heldBack.includes(fn)) heldBack.push(fn);
+  setTimeout(() => { if (heldBack.length && performance.now() >= holdUntil) releaseHeld(); }, holdUntil - now + 5);
+}
+window.addEventListener('pointerdown', () => { holdUntil = performance.now() + 800; }, true);
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => { holdUntil = performance.now() + 350; if (heldBack.length) setTimeout(() => { if (heldBack.length && performance.now() >= holdUntil) releaseHeld(); }, 360); }, true);
+window.addEventListener('click', () => { holdUntil = 0; if (heldBack.length) setTimeout(releaseHeld, 0); }, true);
+const redraw = () => { renderStage(); renderResults(); Replay.refresh(); };
+/** Work out the numbers for the recording on the stage and show them. late: asked for by a field, so the page is rebuilt only once a press under way has ended. */
+function compute(late) {
   const cap = S.capture;
   if (!cap) return;
   if (!cap.tracks) cap.tracks = E.buildTracks(cap.frames);
@@ -138,12 +168,12 @@ function compute() {
   if (!tr) S.result = { ok: false, error: 'no_person', message: 'No person could be tracked in this video.', quality: { flags: [] } };
   else {
     const one = seriesFor(cap.frames, tr);
-    S.result = E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap));
+    S.result = analyse({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap));
     calFlags(S.result, cap);
     if (S.result.ok && cap.softPct > 15) S.result.quality.flags.push({ level: 'warn', code: 'soft', text: 'For ' + cap.softPct + '% of this walk the wireless picture was less sharp than the phone’s camera, which makes the joint positions less exact. Give the link a few seconds to settle before recording, and keep the phone near the Wi-Fi router.' });
   }
   S.savedId = null;
-  renderStage(); renderResults(); Replay.refresh();
+  if (late === true) afterPress(redraw); else { if (heldBack.includes(redraw)) heldBack.splice(heldBack.indexOf(redraw), 1); redraw(); }
 }
 function explain(err) {
   const msg = String((err && err.message) || err || '');
@@ -179,12 +209,12 @@ async function runTracking(o) {
     // The same picture read again (the footage of a live walk, or another person in the same video) keeps its calibration.
     const before = S.capture && S.capture.cal;
     if (before && sameShape(before.aspect || S.capture.W / S.capture.H, cap.W, cap.H)) cap.cal = before;
-    if (keep && S.result && S.result.ok && (S.result.timing || S.result.balance)) {
+    if (keep && measured(S.result)) {
       // A second reading never takes the place of a first one that measured the walk unless it measured it too.
       cap.tracks = E.buildTracks(cap.frames);
       const tr = cap.tracks[0], one = tr ? seriesFor(cap.frames, tr) : null;
-      const again = one ? E.analyze({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap)) : null;
-      if (!(again && again.ok && (again.timing || again.balance))) { say('The footage could not be measured.'); renderStage(); return false; }
+      const again = one ? analyse({ times: one.times, poses: one.poses, width: cap.W, height: cap.H }, analyzeOpts(cap)) : null;
+      if (!measured(again)) { say('The footage could not be measured.'); renderStage(); return false; }
     }
     // A second reading of a walk: if the first was saved meanwhile, this one takes its place.
     if (o && o.clip) { cap.clip = o.clip; cap.replaces = S.savedId || (S.capture && S.capture.replaces) || null; }
@@ -254,6 +284,8 @@ function runExample(which) {
   ui.video.onloadedmetadata = null; ui.video.onerror = null;
   ui.video.removeAttribute('src'); ui.video.load();
   S.form.side = 'left'; S.form.camera = 'auto';
+  S.form.activity = ex.activity || 'walk';
+  if (ex.stepCm) S.form.stepCm = ex.stepCm;
   if (!S.form.heightCm) S.form.heightCm = '175';
   if (!S.form.patient) S.form.patient = 'EXAMPLE';
   syncForm();
@@ -293,7 +325,8 @@ function renderCamRow() {
   ui.keep2.disabled = !keepFootage();
 }
 function readyText(me) {
-  const next = me.cal && !me.calMoved ? ' Frame the whole walkway, then press Start recording.' : ' Frame the whole walkway, calibrate, then press Start recording.';
+  const what = S.form.activity === 'stairs' ? 'the whole flight of stairs' : S.form.activity === 'cycle' ? 'the rider and the whole bike, from the side' : 'the whole walkway';
+  const next = me.cal && !me.calMoved ? ' Frame ' + what + ', then press Start recording.' : ' Frame ' + what + ', calibrate, then press Start recording.';
   if (me.kind === 'phone') return 'Phone connected' + (me.net && me.net.route === 'internet' ? ', over the internet' : '') + '.' + next;
   return (me.label ? 'Camera ready: ' + me.label + '.' : 'Camera ready.') + next;
 }
@@ -540,7 +573,7 @@ const BODY_WORDS = {
 };
 function buildLive() {
   ui.ro = {};
-  const cell = (key, label) => { const v = el('b', { text: '–' }), d = el('span', { class: 'd' }); ui.ro[key] = { v, d }; return el('div', { class: 'ro' }, el('span', { class: 'k', text: label }), v, d); };
+  const cell = (key, label) => { const k = el('span', { class: 'k', text: label }), v = el('b', { text: '–' }), d = el('span', { class: 'd' }); ui.ro[key] = { k, v, d }; return el('div', { class: 'ro' }, k, v, d); };
   ui.live.replaceChildren(cell('body', 'Body'), cell('fps', 'Frames analysed'), cell('steps', 'Steps'), cell('cadence', 'Cadence'));
 }
 function renderLive() {
@@ -558,8 +591,11 @@ function renderLive() {
   set('body', BODY_WORDS[body][0], BODY_WORDS[body][1]);
   set('fps', isNum(done) ? Math.round(done) + ' a second' : '–', (isNum(arriving) ? 'of ' + Math.round(Math.max(arriving, done || 0)) + ' arriving, ' : '') + me.W + ' × ' + me.H);
   const lv = me.recording ? st.live : null;
-  set('steps', lv && isNum(lv.steps) ? String(lv.steps) : '–', !me.recording ? 'counted while recording' : lv && lv.view === 'front' ? 'not counted from the front' : 'in this recording');
-  set('cadence', lv && isNum(lv.cadence) ? Math.round(lv.cadence) + ' steps/min' : '–', lv ? (lv.view === 'side' ? 'read as a side view' : 'read as a front or back view') : me.recording ? 'needs a few steps' : 'shown while recording');
+  const stairs = S.form.activity === 'stairs', cycle = S.form.activity === 'cycle';
+  ui.ro.steps.k.textContent = cycle ? 'Turns of the pedals' : stairs ? 'Steps of the stairs' : 'Steps';
+  ui.ro.cadence.k.textContent = cycle ? 'Pedalling rate' : stairs ? 'Pace' : 'Cadence';
+  set('steps', lv && isNum(lv.steps) ? String(lv.steps) : '–', !me.recording ? 'counted while recording' : cycle && lv && lv.view === 'front' ? 'needs a view from the side' : !stairs && !cycle && lv && lv.view === 'front' ? 'not counted from the front' : 'in this recording');
+  set('cadence', lv && isNum(lv.cadence) ? Math.round(lv.cadence) + (cycle ? ' turns/min' : ' steps/min') : '–', lv ? (lv.view === 'side' ? 'read as a side view' : 'read as a front or back view') : me.recording ? (cycle ? 'needs a few turns' : 'needs a few steps') : 'shown while recording');
   if (me.recording) { const s = Math.floor((performance.now() - me.recAt) / 1000); ui.rec.textContent = 'Recording ' + Math.floor(s / 60) + ':' + pad2(s % 60); }
 }
 /** The same analysis as at the end, run on what has been recorded so far. */
@@ -570,8 +606,12 @@ function liveMeasure(me) {
     const tr = E.buildTracks(me.frames)[0];
     if (tr && tr.times.length >= 20) {
       const one = seriesFor(me.frames, tr);
-      const r = E.analyze({ times: one.times, poses: one.poses, width: me.refW, height: me.refH }, { view: S.form.camera });
-      if (r.ok) out = { view: r.view, steps: r.footfalls ? r.footfalls.hs.L.length + r.footfalls.hs.R.length : null, cadence: r.timing ? r.timing.cadence : r.balance ? r.balance.cadence : null };
+      const r = analyse({ times: one.times, poses: one.poses, width: me.refW, height: me.refH }, { view: S.form.camera });
+      if (r.ok && r.activity === 'cycle') out = { view: r.view, cycle: true, steps: r.cycling ? r.cycling.turns : null, cadence: r.cycling ? r.cycling.cadence : null };
+      else if (r.ok && r.activity === 'stairs') {
+        const st = r.stairs, last = st.down && (!st.up || st.down.t1 > st.up.t1) ? st.down : st.up;
+        out = { view: r.view, stairs: true, steps: (st.up ? st.up.steps : 0) + (st.down ? st.down.steps : 0), cadence: last ? last.pace : null };
+      } else if (r.ok) out = { view: r.view, steps: r.footfalls ? r.footfalls.hs.L.length + r.footfalls.hs.R.length : null, cadence: r.timing ? r.timing.cadence : r.balance ? r.balance.cadence : null };
     }
   } catch (e) { /* the running numbers are a convenience; the full analysis follows at the end */ }
   me.stat.liveCost = performance.now() - t0;
@@ -625,7 +665,8 @@ function startRecording() {
   me.stat.live = null; me.stat.liveAt = 0;
   me.levels = []; me.levelAtStart = me.level ? [me.level.roll, me.level.pitch] : null;
   startFootage(me);
-  say('Recording. Have the patient walk, then press Stop and measure.');
+  say(S.form.activity === 'cycle' ? 'Recording. Have the patient pedal steadily for 20 seconds or more, then press Stop and measure.'
+    : S.form.activity === 'stairs' ? 'Recording. Have the patient go up and come down the stairs, then press Stop and measure.' : 'Recording. Have the patient walk, then press Stop and measure.');
   renderStage();
 }
 
@@ -747,10 +788,11 @@ async function measureClip(unasked) {
     session is brought up to date, unless the form has moved on to someone else meanwhile. */
 function updateSaved() {
   const cap = S.capture, id = cap && cap.replaces, i = id ? S.data.sessions.findIndex((x) => x.id === id) : -1;
-  if (i < 0 || !(S.result && S.result.ok && (S.result.timing || S.result.balance))) return;
+  if (i < 0 || !measured(S.result)) return;
   const old = S.data.sessions[i], f = S.form;
   if (old.patient !== f.patient.trim() || old.side !== f.side || (old.heightCm || null) !== (parseFloat(f.heightCm) || null)) return;
-  const fresh = sessionFrom(S.result, { patient: old.patient, date: old.date, side: old.side, note: old.note || '', heightCm: String(old.heightCm || '') }, old.source);
+  if ((old.activity || 'walk') !== (S.result.activity || 'walk')) return;
+  const fresh = sessionFrom(S.result, { patient: old.patient, date: old.date, side: old.side, note: old.note || '', heightCm: String(old.heightCm || ''), stepCm: String(old.stepCm || '') }, old.source);
   fresh.id = old.id; fresh.savedAt = old.savedAt;
   S.data.sessions[i] = fresh;
   cap.replaces = null; S.savedId = fresh.id;
@@ -761,7 +803,7 @@ function updateSaved() {
 /* ------------------------------------------------------------------ the second video: the footage with the tracking drawn on */
 const canBurn = () => !!(S.capture && S.capture.tracks && S.capture.tracks.length && S.source && S.source.kind === 'video' && typeof MediaRecorder !== 'undefined');
 /* What the drawing depends on. If any of it changes, a copy made earlier no longer matches the screen. */
-const burnKey = () => S.form.side + '|' + S.form.camera + '|' + ((S.capture && S.capture.pick) || 0) + '|' + calSig(S.capture && S.capture.cal);
+const burnKey = () => S.form.side + '|' + S.form.camera + '|' + S.form.activity + '|' + ((S.capture && S.capture.pick) || 0) + '|' + calSig(S.capture && S.capture.cal);
 const trackedNow = () => { const t = S.capture && S.capture.tracked; return t && t.key === burnKey() ? t : null; };
 /** Make the copy from the video on the stage and save it beside the footage. Resolves to whether it was made. */
 async function saveTracked() {
@@ -802,7 +844,7 @@ function finishCamera() {
   if (!me || !me.recording) return;
   const frames = me.frames;
   me.recording = false;
-  if (frames.length < 20) { me.frames = []; dropFootage(me); say('That recording was too short to measure. Press Start recording and record a longer walk.'); renderStage(); return; }
+  if (frames.length < 20) { me.frames = []; dropFootage(me); say('That recording was too short to measure. Press Start recording and record ' + (S.form.activity === 'cycle' ? '20 seconds or more of pedalling.' : S.form.activity === 'stairs' ? 'the whole flight of stairs.' : 'a longer walk.')); renderStage(); return; }
   liveRun++;
   me.mode = 'review';
   const clip = finishFootage(me);
@@ -810,8 +852,9 @@ function finishCamera() {
   const full = me.longs.reduce((a, b) => Math.max(a, b), me.fullLong || 0), soft = me.longs.filter((x) => x < 0.7 * full).length;
   S.capture = { frames, people: null, person: 0, W: me.refW, H: me.refH, duration: frames[frames.length - 1].t, softPct: Math.round(100 * soft / Math.max(1, me.longs.length)), clip, cal: calSnapshot(me) };
   S.source = { kind: 'camera', name: me.kind === 'phone' ? 'Phone camera' : 'Live camera' };
-  say(WALK_DONE);
   compute();
+  me.done = doneText();
+  say(me.done);
   Replay.play(true);
 }
 /* A camera that nobody is using is switched off. Once a walk is recorded and its footage is in
@@ -819,6 +862,12 @@ function finishCamera() {
    is told that the computer has finished, at which it turns its own camera off. Record another walk
    opens the same camera again; its calibration is kept. */
 const WALK_DONE = 'Walk measured from the live picture.';
+/** What the status line says once a live recording has been read: what was measured, or that nothing could be. */
+function doneText() {
+  const stairs = S.form.activity === 'stairs', cycle = S.form.activity === 'cycle';
+  if (!measured(S.result)) return 'Recorded from the live picture, but ' + (cycle ? 'no pedalling could be measured' : stairs ? 'no stairs could be measured' : 'the walk could not be measured') + '. The results below say why.';
+  return cycle ? 'Pedalling measured from the live picture.' : stairs ? 'Stairs measured from the live picture.' : WALK_DONE;
+}
 function releaseCamera(me) {
   if (cam !== me || me.mode !== 'review' || me.released) return;        // not if the next walk has already been started
   me.released = true;
@@ -829,7 +878,8 @@ function releaseCamera(me) {
   me.stream = null;
   if (stream && ui.video.srcObject === stream) ui.video.srcObject = null;
   // Say so, unless the status line has moved on to something else meanwhile.
-  if (ui.status.textContent === WALK_DONE) say(WALK_DONE + (me.kind === 'phone' ? ' The phone’s camera is off until the next walk.' : ' The camera is off until the next walk.'));
+  const done = me.done || WALK_DONE;
+  if (ui.status.textContent === done) say(done + (me.kind === 'phone' ? ' The phone’s camera is off until the next ' : ' The camera is off until the next ') + (S.form.activity === 'walk' ? 'walk.' : 'recording.'));
 }
 /** Back from the results to the live picture. The camera was switched off when the last walk was
     done, so it is opened again: the same one, and a phone is called back. */
@@ -880,18 +930,22 @@ function checkSection(r, L) {
   const lvl = verdict(r), q = r.quality;
   const title = lvl === 'good' ? 'Tracking looks good' : lvl === 'warn' ? 'Usable, with cautions' : 'Not enough to rely on';
   const viewWords = r.view === 'side' ? 'Read as a side view' : 'Read as a front or back view';
+  const bike = r.activity === 'cycle', seen = bike && r.cycling ? r.cycling.leg : null;
   const sub = viewWords + (S.form.camera === 'auto' ? ', detected automatically. ' : '. ') + (q.fps ? Math.round(q.fps) + ' frames per second analysed.' : '');
   const order = { bad: 0, warn: 1, info: 2 };
   const flags = q.flags.slice().sort((a, b) => order[a.level] - order[b.level]);
   return el('section', { class: 'section' },
     el('h2', { text: 'Tracking check' }),
-    S.capture && S.capture.simulated ? el('p', { class: 'callout' }, el('strong', { text: 'Simulated walker. ' }), 'These numbers come from a computer-made stick figure with a deliberately uneven walk, to show what a session looks like. They are not from a patient.') : null,
+    S.capture && S.capture.simulated ? (bike
+      ? el('p', { class: 'callout' }, el('strong', { text: 'Simulated rider. ' }), 'These numbers come from a computer-made stick figure on an exercise bike, with an ankle that does not move on the side toward the camera, to show what a session looks like. They are not from a patient.')
+      : el('p', { class: 'callout' }, el('strong', { text: 'Simulated walker. ' }), 'These numbers come from a computer-made stick figure with a deliberately uneven ' + (r.activity === 'stairs' ? 'way of taking stairs' : 'walk') + ', to show what a session looks like. They are not from a patient.')) : null,
     el('div', { class: 'verdict' }, el('span', { class: 'badge ' + (lvl === 'good' ? '' : lvl), 'aria-hidden': 'true', text: lvl === 'good' ? '✓' : '!' }), el('div', {}, el('strong', { text: title }), el('span', { class: 'note', text: sub }))),
     flags.length ? el('ul', { class: 'flags' }, flags.map((f) => el('li', { text: f.text }))) : null,
     el('div', { class: 'meters' },
       meter('Body found in the frames', q.poseFoundPct),
-      q.legVisibility ? meter(L.A + ' leg in clear view', 100 * q.legVisibility[L.a]) : null,
-      q.legVisibility ? meter(L.B + ' leg in clear view', 100 * q.legVisibility[L.b]) : null),
+      // On a bike only the leg toward the camera can be in clear view, so only that one is rated.
+      q.legVisibility && (!bike || seen === L.a) ? meter(L.A + ' leg in clear view', 100 * q.legVisibility[bike ? q.trackedAs || L.a : L.a]) : null,
+      q.legVisibility && (!bike || seen === L.b) ? meter(L.B + ' leg in clear view', 100 * q.legVisibility[bike ? q.trackedAs || L.b : L.b]) : null),
     calBlock(r));
 }
 /** How the camera was calibrated for this walk, in the same shape as the tracking verdict above it. */
@@ -960,6 +1014,151 @@ function frontSections(r, L) {
   ];
 }
 
+/* ------------------------------------------------------------------ results: stairs */
+/** A tile whose value is a word, not a number. */
+function wordTile(k, word, d) { const t = tile(k, word, '', d); t.querySelector('.v').classList.add('word'); return t; }
+const WAYS = [['up', 'Going up', 'going up'], ['down', 'Coming down', 'coming down']];
+function stairsSections(r, L) {
+  const side = r.view === 'side', st = r.stairs, out = [];
+  const legWord = (s) => (s === L.a ? L.A : L.B).toLowerCase();
+  out.push(el('section', { class: 'section' },
+    el('h2', { text: 'On the stairs' }),
+    el('p', { class: 'lede', text: 'Going up and coming down are measured apart. ' + (r.footfalls ? 'Each foot is followed from one step to the next, and the steps are counted a second time from the way the trunk rises.' : 'The steps are read from the way the trunk rises and sinks: one rise or fall for each step.')
+      + (isNum(st.step.cm) ? ' One step is ' + (+st.step.cm.toFixed(1)) + ' cm high, as entered' + (isNum(st.step.depthCm) ? ', and looks about ' + st.step.depthCm + ' cm deep in the picture.' : '.')
+        : isNum(st.step.seenCm) ? ' By the patient’s height, one step looks about ' + st.step.seenCm + ' cm high' + (isNum(st.step.depthCm) ? ' and ' + st.step.depthCm + ' cm deep.' : '.') : '') }),
+    r.footfalls ? footfallChart(r, L) : null,
+    trunkChart(r)));
+  for (const [w, Title, way] of WAYS) {
+    const m = st[w];
+    if (!m) continue;
+    if (m.source === 'trunk') {
+      // The legs could not be followed: what the trunk shows, and nothing that needs a leg.
+      const tiles = [
+        tile(w === 'up' ? 'Steps climbed' : 'Steps descended', String(m.steps), '', m.flights > 1 ? 'in ' + m.flights + ' flights' : 'in one flight'),
+        tile('Pace', fix(m.pace, 0), isNum(m.pace) ? 'steps/min' : '', 'steps of the stairs each minute'),
+        tile(w === 'up' ? 'Climbing speed' : 'Speed of descent', fix(m.speedMps, 2), isNum(m.speedMps) ? 'm/s' : '', isNum(m.speedMps) ? 'straight ' + w + ', from the step height' : 'enter the height of one step'),
+      ];
+      if (isNum(m.trunkLeanForward)) tiles.push(tile(m.trunkLeanForward < -0.5 ? 'Trunk backward lean' : 'Trunk forward lean', fix(Math.abs(m.trunkLeanForward), 0), '°', 'average, from upright'));
+      out.push(el('section', { class: 'section' }, el('h2', { text: Title }), el('div', { class: 'tiles' }, tiles),
+        el('p', { class: 'note', style: 'margin-top:14px', text: 'Read from the trunk alone, because the legs could not be followed ' + way + ' (the Tracking check says why). The stepping pattern, how long each foot stands on a step, and knee and hip bend are not given.' })));
+      continue;
+    }
+    const pattern = m.pattern === 'stepTo' ? wordTile('Stepping pattern', PATTERN_WORDS.stepTo, 'both feet on every step, ' + legWord(m.lead) + ' leg first')
+      : m.pattern === 'alternate' ? wordTile('Stepping pattern', PATTERN_WORDS.alternate, 'one foot on each step')
+      : m.pattern === 'mixed' ? wordTile('Stepping pattern', PATTERN_WORDS.mixed, 'some steps with one foot, some with both')
+      : wordTile('Stepping pattern', '–', 'too few steps to tell');
+    const tiles = [
+      tile(w === 'up' ? 'Steps climbed' : 'Steps descended', String(m.steps), '', m.flights > 1 ? 'in ' + m.flights + ' flights' : 'in one flight'),
+      tile('Pace', fix(m.pace, 0), 'steps/min', 'steps of the stairs each minute'),
+      pattern,
+      tile(w === 'up' ? 'Climbing speed' : 'Speed of descent', fix(m.speedMps, 2), isNum(m.speedMps) ? 'm/s' : '', isNum(m.speedMps) ? 'straight ' + w + ', from the step height' : 'enter the height of one step'),
+    ];
+    const charts = [];
+    if (side) {
+      tiles.push(tile('Both feet down', fix(m.doubleSupportPct, 0), '% of the time', r.quality.flags.some((f) => f.code === 'coarse_landings' || f.code === 'shaky_feet') ? 'on the stairs; rough in this video' : 'on the stairs'),
+        tile(m.trunkLeanForward < -0.5 ? 'Trunk backward lean' : 'Trunk forward lean', fix(Math.abs(m.trunkLeanForward), 0), '°', 'average, from upright'));
+      const ang = (joint, key) => (s) => (m[joint] && m[joint][s] ? m[joint][s][key] : null);
+      const row = (label, unit, d, get, more) => ({ label, unit, d, a: get(L.a), b: get(L.b), more });
+      charts.push(differenceChart([
+        row('Step time', 's', 2, (s) => m.stepTime[s], 'longer'),
+        row('Time on a step', 's', 2, (s) => m.stanceTime[s], 'longer'),
+        row('Time in the air', 's', 2, (s) => m.swingTime[s], 'longer'),
+        row('Peak knee bend', '°', 0, ang('knee', 'peak'), 'larger'),
+        row('Knee bend at landing', '°', 0, ang('knee', 'atLanding'), 'larger'),
+        row('Hip range', '°', 0, ang('hip', 'range'), 'larger'),
+      ], L, { title: 'Side-to-side differences, ' + way, more: ' On one flight of stairs, a difference in timing between the legs smaller than about 0.1 seconds is within what the video can show.' }));
+      const series = (joint) => [L.a, L.b].map((s, i) => ({ name: i ? L.B : L.A, color: i ? 'var(--i)' : 'var(--p)', curve: m[joint] ? m[joint][s] : null, liftPct: m[joint] && m[joint][s] ? m[joint][s].liftPct : null }));
+      const cyc = { one: 'step cycle', many: 'step cycles', axis: 'share of the step cycle, from one landing of the foot to its next', axisShort: 'share of the step cycle, landing to landing' };
+      const far = m.farLeg ? ' The ' + legWord(m.farLeg) + ' leg was on the far side of the body here, so its angles are less exact.' : '';
+      charts.push(
+        cycleChart(Object.assign({ title: 'Knee bend, ' + way, sub: '0° is a straight knee. The shaded band is the spread between step cycles; the short marks on the bottom edge show when each foot leaves its step.' + far, series: series('knee') }, cyc)),
+        cycleChart(Object.assign({ title: 'Hip angle, ' + way, sub: 'Thigh relative to the trunk. Positive is the thigh forward of the trunk line.', series: series('hip') }, cyc)));
+    } else {
+      const b = m.balance;
+      const toward = (v) => { if (!isNum(v) || Math.abs(v) < 0.05) return 'upright on average'; const left = v > 0; return 'toward the ' + (L.sided ? ((left ? 'left' : 'right') === S.form.side ? 'prosthetic' : 'intact') : (left ? 'left' : 'right')) + ' side, on average'; };
+      const knee = (s) => { const v = b.kneeIn[s]; return tile(cap1(legWord(s)) + ' knee', fix(Math.abs(v), 0), isNum(v) ? '°' : '', !isNum(v) ? 'could not be measured' : Math.abs(v) < 1.5 ? 'on the line from hip to ankle' : (v > 0 ? 'inside' : 'outside') + ' the line from hip to ankle'); };
+      tiles.push(
+        tile('Trunk lean', fix(Math.abs(b.trunkLeanMean), 1), '°', toward(b.trunkLeanMean)),
+        tile('Trunk sway', fix(b.trunkSwayRange, 1), '°', 'side-to-side range each pair of steps'),
+        tile('Pelvic tilt', fix(b.pelvicTiltRange, 1), '°', 'range each pair of steps; rough, the hips sit close together in the picture'),
+        tile('Width between the feet', isNum(b.stanceWidthCm) ? fix(b.stanceWidthCm, 0) : fix(100 * b.stanceWidth, 0), isNum(b.stanceWidthCm) ? 'cm' : '% of leg length', 'sideways, where they stand on the steps'),
+        knee(L.a), knee(L.b));
+      charts.push(el('p', { class: 'note', style: 'margin-top:14px', text: 'Step time: ' + legWord(L.a) + ' leg ' + fix(m.stepTime[L.a], 2) + ' s, ' + legWord(L.b) + ' leg ' + fix(m.stepTime[L.b], 2) + ' s. The patient was ' + (m.facing === 'away' ? 'seen from behind' : 'facing the camera') + '.' }));
+    }
+    out.push(el('section', { class: 'section' }, el('h2', { text: Title }), el('div', { class: 'tiles' }, tiles), charts));
+  }
+  const sway = side ? null : swayChart(r, L);
+  if (sway) out.push(el('section', { class: 'section' },
+    el('h2', { text: 'Balance on the stairs' }),
+    sway,
+    el('p', { class: 'note', style: 'margin-top:14px', text: 'How long each foot stands on a step, and knee and hip bend, need a video from the side.' })));
+  return out;
+}
+function stairsMethodNote(r) {
+  const side = r.view === 'side';
+  return el('details', { class: 'method' },
+    el('summary', { text: 'How these numbers are made, and how far to trust them' }),
+    el('p', { text: 'A body-tracking model marks the joints in every frame. On stairs a foot that bears weight stands still on its step, so the toes of each foot are followed from one resting place to the next. How high each resting place is gives the steps, and whether the feet alternate or meet on every step. Going up and coming down are measured apart.' }),
+    side ? el('p', { text: 'The moment a foot leaves a step or lands on the next cannot be read straight off an ordinary video: close to its place, a foot that is still arriving looks the same as one at rest. The page reads when the foot is clearly on its way and works the two moments out from that, taking a foot to speed up and slow down the way feet were seen to on level ground. A patient who sets the foot down very slowly reads as landing a little early, so time on a step reads a little long. Both legs, and every visit, are read the same way.' })
+      : el('p', { text: 'From the foot of the stairs a foot is moving toward or away from the camera as it lands, which cannot be seen, so how long each foot stands on a step is not reported from this view. The knee figure is the angle at the knee between thigh and shank as the picture shows it, while that leg bears weight (the frontal plane projection angle used in movement screening). It is not the anatomical varus or valgus angle, and it grows as the knee bends. Steps on the level floor before or after the stairs cannot be told apart from stairs in this view: start and stop the recording with the patient at the stairs.' }),
+    el('p', { text: 'The steps are counted a second time without the feet. The trunk goes up a flight one step at a time: it rises while a leg pushes and waits while the other leg is brought up, so each rise is one step (and each fall, coming down). The trunk is the part of the body a camera follows best. Where the two readings disagree, where neither leg was in clear view, or where the feet’s rhythm does not fit the trunk’s, the page gives the steps and the pace from the trunk alone and nothing for either leg.' }),
+    el('p', { text: 'In this tool’s checks on simulated stair walkers, filmed as the Filming guide describes, step counts and the stepping pattern came out right on steps of ordinary height. On steps lower than about 13 cm the count from the feet was sometimes one step off, and the page then says so. The count from the trunk was right in every one of those checks.' }),
+    el('p', { text: 'On one real recording, a flight filmed from the side through a railing, the body tracking could not follow the legs: it drew both on one leg, or along a bar of the railing. The count and the pace from the trunk matched the footfalls read off the frames by hand (four steps each way, about 55 a minute), and nothing was reported for the legs. That is one recording of one person.' }),
+    side ? el('p', { text: 'In a simulated video of ordinary sharpness, lift-offs were typically within about 0.02 seconds, a leg’s step time averaged over a flight within about 0.02 seconds, and knee and hip angles within about 5 degrees for the leg nearer the camera. Landings coming down were typically within about 0.03 seconds. Going up they read early: by about 0.1 seconds with the feet alternating, and by 0.1 to 0.2 seconds with one step at a time, in both legs alike. Time on a step then reads long by as much and both feet down by 10 to 20 points, and less so in a sharper video. The difference between the legs held better: it was within about 0.1 seconds nine times in ten. Whether real feet arrive on a step the way the simulated ones do is not known.' }) : null,
+    el('p', { text: 'Very little stair-walking data has been published to compare with. The timing of each foot and the joint angles on stairs have not yet been checked on real footage, and nothing here has been tested against a gait laboratory or pressure insoles, or on prosthetic limbs. Treat differences between the legs smaller than about 0.1 seconds or 5 degrees as noise, compare time on a step only between videos filmed alike, and record several trips up and down.' }),
+    el('p', { text: 'The camera has to stand still. A camera that leans makes the trunk lean by as much, so mark an upright when calibrating. The height of one step, when entered, gives the climbing speed.' }),
+    el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical gait assessment.' }));
+}
+
+/* ------------------------------------------------------------------ results: cycling */
+/** The leg a cycling recording measured, in the page's words: "Prosthetic leg (left)", "Left leg". */
+function cycleLeg(leg, L) {
+  const first = leg === L.a;
+  return { name: first ? L.A : L.B, color: first ? 'var(--p)' : 'var(--i)', words: (first ? L.A : L.B).toLowerCase() + ' leg' + (L.sided ? ' (' + (leg === 'L' ? 'left' : 'right') + ')' : '') };
+}
+function cycleSections(r, L) {
+  const c = r.cycling, leg = cycleLeg(c.leg, L), cm = isNum(c.pelvis.upDownCm);
+  const cyc = { one: 'turn', many: 'turns', axis: 'share of one turn of the pedals, from the foot’s highest point round to the next', axisShort: 'share of one turn, top to top' };
+  const series = (joint) => [{ name: leg.name + ' leg', color: leg.color, curve: c.curves[joint] }];
+  const steady = !isNum(c.unevenPct) ? '' : c.unevenPct < 3 ? 'steady' : c.unevenPct < 7 ? 'fairly steady' : 'uneven';
+  return [
+    el('section', { class: 'section' },
+      el('h2', { text: 'Pedalling' }),
+      el('p', { class: 'lede', text: 'Measured on the ' + leg.words + ', the one toward the camera.' }),
+      el('div', { class: 'tiles' },
+        tile('Pedalling rate', fix(c.cadence, 0), 'turns/min', 'the usual rate; ' + fix(c.cadenceLow, 0) + ' to ' + fix(c.cadenceHigh, 0) + ' for most of the recording'),
+        tile('Turns measured', String(c.turns), '', 'whole turns of the pedals'),
+        tile('Change from turn to turn', isNum(c.unevenPct) ? fix(c.unevenPct, 1) : '–', isNum(c.unevenPct) ? '%' : '', isNum(c.unevenPct) ? steady + ': how much the time of a turn usually differs from the one before' : 'needs turns that follow one another'),
+        tile('Trunk forward lean', fix(c.trunkLean, 0), '°', 'average, from upright')),
+      cadenceChart(r)),
+    el('section', { class: 'section' },
+      el('h2', { text: 'Joint movement through one turn' }),
+      el('p', { class: 'lede', text: 'The ' + leg.words + ', as the picture shows it from the side. Each turn starts with the foot at its highest.' }),
+      el('div', { class: 'tiles' },
+        tile('Knee bend, most', fix(c.knee.top, 0), '°', 'as the pedal comes over the top'),
+        tile('Knee bend, least', fix(c.knee.bottom, 0), '°', 'near the bottom of the stroke; 0° is a straight knee'),
+        tile('Hip range', fix(c.hip.range, 0), '°', fix(c.hip.least, 0) + '° to ' + fix(c.hip.most, 0) + '° between thigh and trunk'),
+        tile('Ankle movement', fix(c.ankle.range, 0), '°', 'change in the angle between shin and foot'),
+        tile('Hip on the saddle', cm ? fix(c.pelvis.upDownCm, 1) : fix(c.pelvis.upDownPct, 1), cm ? 'cm' : '% of leg length', 'up and down with each turn' + (cm ? ', scaled from height' : '') + '; ' + (cm ? fix(c.pelvis.foreAftCm, 1) + ' cm' : fix(c.pelvis.foreAftPct, 1) + '%') + ' forward and back'),
+        tile('Trunk rocking', fix(c.trunkRock, 1), '°', 'how far the lean of the trunk changes with each turn')),
+      cycleChart(Object.assign({ title: 'Knee bend', sub: '0° is a straight knee. The shaded band is the spread between turns.', series: series('knee') }, cyc)),
+      cycleChart(Object.assign({ title: 'Hip bend', sub: 'The angle between thigh and trunk: 0° is the thigh in line with the trunk.', series: series('hip') }, cyc)),
+      cycleChart(Object.assign({ title: 'Ankle', sub: 'The angle between shin and foot. An ankle that does not move, as in most prosthetic feet, shows as a nearly flat line.', series: series('ankle'), free: true }, cyc))),
+  ];
+}
+function cycleMethodNote() {
+  return el('details', { class: 'method' },
+    el('summary', { text: 'How these numbers are made, and how far to trust them' }),
+    el('p', { text: 'A body-tracking model marks the joints in every frame. A turn of the pedals is counted from one moment the ankle toward the camera is at its highest to the next, so the count does not depend on finding the centre of the pedals. The pedalling rate is the number of those turns each minute. Knee, hip and ankle angles are read in every frame and laid over one another turn by turn.' }),
+    el('p', { text: 'Only the leg toward the camera is measured. The other leg is behind the bike and behind the near leg for most of every turn. The tracking model still draws it, but as a guess that follows the leg it can see, so it is shown as a thin broken line and is not reported. To compare the legs, film once from each side of the bike, with the same saddle height and resistance.' }),
+    el('p', { text: 'In this tool’s checks on a simulated rider, in a video of ordinary sharpness, every turn was counted, the pedalling rate came out within about half a turn a minute, and knee and hip angles within about 2 to 3 degrees. On one real recording of a rider on an exercise bike, the turns it found matched, one for one, a separate count made from the picture alone, without the tracking model. The angles have not been checked against a second measurement such as a motion laboratory or a goniometer, and not on prosthetic limbs.' }),
+    el('p', { text: 'The angles are the ones the picture shows from the side. With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The ankle is the roughest of the three: it rests on where the model puts the toes, which a shoe hides.' }),
+    el('p', { text: 'The pedalling rate and the joint angles do not depend on calibration. Trunk lean depends on the camera being level, so mark an upright when calibrating. How far the hip moves on the saddle is given in centimetres when the patient’s height is entered, and is approximate.' }),
+    el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit, on the same bike with the same settings. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical assessment.' }));
+}
+/** The note on method that goes with what was measured. */
+const methodFor = (r) => (r.activity === 'stairs' ? stairsMethodNote(r) : r.activity === 'cycle' ? cycleMethodNote() : methodNote());
+
 function methodNote() {
   return el('details', { class: 'method' },
     el('summary', { text: 'How these numbers are made, and how far to trust them' }),
@@ -969,6 +1168,20 @@ function methodNote() {
     el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical gait assessment.' }));
 }
 
+/** The sections under the tracking check: what was measured, or why nothing was. */
+function resultSections(r, L) {
+  if (r.activity === 'stairs') {
+    if (measured(r)) return stairsSections(r, L);
+    return [el('section', { class: 'section' }, el('h2', { text: 'No stairs were measured' }), el('p', { class: 'lede', text: 'The points above explain why. If this recording shows a walk on level ground, choose Walking on the level under Session details.' }))];
+  }
+  if (r.activity === 'cycle') {
+    if (measured(r)) return cycleSections(r, L);
+    return [el('section', { class: 'section' }, el('h2', { text: 'No pedalling was measured' }), el('p', { class: 'lede', text: 'The points above explain why. If this recording shows a walk or stairs, choose that under Session details.' }))];
+  }
+  if (r.view === 'side' && r.timing) return sideSections(r, L);
+  if (r.view === 'front' && r.balance) return frontSections(r, L);
+  return [el('section', { class: 'section' }, el('h2', { text: 'Nothing measurable in this view' }), el('p', { class: 'lede', text: 'The points above explain why. If the camera view was detected wrongly, set it by hand under Session details.' }))];
+}
 function renderResults() {
   const box = ui.results;
   box.replaceChildren();
@@ -978,33 +1191,33 @@ function renderResults() {
     box.append(el('section', { class: 'section' },
       el('h2', { text: 'What you get' }),
       el('p', { class: 'lede', text: 'From a side view: cadence, walking speed, step timing and length for each leg, how the two legs differ, and knee and hip movement through the stride. From a front or back view: trunk lean and sway, pelvic tilt and stance width.' }),
+      el('p', { class: 'lede', text: 'On stairs, going up and coming down apart: the steps taken and the pace, whether the feet alternate or meet on every step, how long each foot stands on a step, and knee and hip movement. From the foot of the stairs: trunk lean and sway, pelvic tilt and how each knee lines up over its foot.' }),
+      el('p', { class: 'lede', text: 'On an exercise bike, from the side: the pedalling rate turn by turn, and how the knee, hip and ankle of the leg toward the camera move through one turn of the pedals.' }),
       el('p', { class: 'lede', text: 'The video is analysed on this device and is never uploaded. The numbers you choose to save are kept in this browser. The footage of a live walk is saved to this computer as a video file, with a second copy that has the tracking drawn on it, and every walk can be downloaded as an Excel file.' })));
     return;
   }
   const L = limbs();
   if (!r.ok) {
-    box.append(el('section', { class: 'section' }, el('h2', { text: 'This walk could not be measured' }), el('p', { class: 'lede', text: r.message }),
+    box.append(el('section', { class: 'section' }, el('h2', { text: S.form.activity === 'walk' ? 'This walk could not be measured' : 'This recording could not be measured' }), el('p', { class: 'lede', text: r.message }),
       r.error === 'engine' || r.error === 'video' ? null : el('p', { class: 'lede' }, 'The filming guide lists what the tracking needs: ', el('a', { href: '#guide', text: 'open the filming guide' }), '.')));
     return;
   }
   box.append(checkSection(r, L));
-  if (r.view === 'side' && r.timing) box.append(...sideSections(r, L));
-  else if (r.view === 'front' && r.balance) box.append(...frontSections(r, L));
-  else box.append(el('section', { class: 'section' }, el('h2', { text: 'Nothing measurable in this view' }), el('p', { class: 'lede', text: 'The points above explain why. If the camera view was detected wrongly, set it by hand under Session details.' })));
-  box.append(methodNote());
+  box.append(...resultSections(r, L));
+  box.append(methodFor(r));
   box.append(el('div', { class: 'savebar', id: 'savebar' }));
   renderSaveBar();
 }
 function renderSaveBar() {
   const bar = $('#savebar');
   if (!bar) return;
-  const has = S.form.patient.trim().length > 0, measured = S.result && S.result.ok && (S.result.timing || S.result.balance);
+  const has = S.form.patient.trim().length > 0, got = measured(S.result);
   const excel = S.result && S.result.ok ? el('button', { class: 'btn', type: 'button', id: 'excel', text: 'Download as Excel', on: { click: saveWorkbook } }) : null;
   if (S.savedId) { bar.replaceChildren(el('span', { class: 'msg', text: 'Saved for ' + S.form.patient.trim() + ' on ' + niceDate(S.form.date, true) + '.' }), el('button', { class: 'btn', type: 'button', text: 'Open history', on: { click: () => go('history') } }), excel || ''); return; }
   bar.replaceChildren(
-    el('button', { class: 'btn primary', type: 'button', text: 'Save this session', disabled: !(has && measured), on: { click: saveSession } }),
+    el('button', { class: 'btn primary', type: 'button', text: 'Save this session', disabled: !(has && got), on: { click: saveSession } }),
     excel || '',
-    el('span', { class: 'msg', text: !measured ? 'There is nothing measured to save yet.' : !has ? 'Add a patient code under Session details to save.'
+    el('span', { class: 'msg', text: !got ? 'There is nothing measured to save yet.' : !has ? 'Add a patient code under Session details to save.'
       : S.capture && S.capture.replaces && S.data.sessions.some((x) => x.id === S.capture.replaces) ? 'Saves this reading in place of the one already saved for this walk.'
       : 'Adds these numbers to the history for ' + S.form.patient.trim() + '.' }));
 }
@@ -1046,15 +1259,53 @@ function footageOf(source) {
   return S.source && S.source.kind === 'video' ? S.source.name || '' : '';
 }
 function sessionFrom(r, form, source, cap) {
-  const curves = {};
+  const curves = {}, stairs = r.activity === 'stairs';
   if (r.angles) for (const j of ['knee', 'hip']) for (const s of ['L', 'R']) if (r.angles[j][s]) curves[j + s] = r.angles[j][s].mean.map((v) => Math.round(v));
-  return {
+  const out = {
     id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), savedAt: new Date().toISOString(),
     patient: form.patient.trim(), date: form.date || todayISO(), side: form.side, view: r.view, source, note: form.note.trim(),
     heightCm: parseFloat(form.heightCm) || null, m: summarize(r), video: footageOf(source), cal: calSaved(r, cap || S.capture),
     q: { level: verdict(r), flags: r.quality.flags.map((f) => f.code), found: r.quality.poseFoundPct, strides: r.quality.strides || null },
     curves, v: E.VERSION,
   };
+  if (stairs) {
+    // What a stairs session holds besides its numbers: the stepping pattern each way, and the knee and hip curves.
+    out.activity = 'stairs';
+    out.stepCm = r.stairs.step.cm;
+    out.stairs = {};
+    for (const w of ['up', 'down']) {
+      const x = r.stairs[w];
+      if (!x) continue;
+      out.stairs[w] = { steps: x.steps, flights: x.flights, pattern: x.pattern, lead: x.lead, by: x.source === 'trunk' ? 'trunk' : 'feet' };
+      for (const j of ['knee', 'hip']) for (const sd of ['L', 'R']) if (x[j] && x[j][sd]) curves[j + (w === 'up' ? 'Up' : 'Down') + sd] = x[j][sd].mean.map((v) => Math.round(v));
+    }
+    out.q.steps = r.quality.steps || null;
+    out.q.workedOut = isNum(r.quality.workedOutPct) ? r.quality.workedOutPct : null;
+  }
+  if (r.activity === 'cycle' && r.cycling) {
+    // What a cycling session holds besides its numbers: which leg it measured, and that leg's curves through one turn.
+    const c = r.cycling;
+    out.activity = 'cycle';
+    out.cycle = { leg: c.leg, turns: c.turns };
+    for (const j of ['knee', 'hip', 'ankle']) curves[j + 'Cy' + c.leg] = c.curves[j].mean.map((v) => Math.round(v));
+    out.q.turns = r.quality.turns || null;
+  }
+  return out;
+}
+/** What a saved session measured, in a word, and its stepping pattern on stairs in a few. */
+const activityOf = (s) => (s && (s.activity === 'stairs' || s.activity === 'cycle') ? s.activity : 'walk');
+/** The leg a saved cycling session measured: "prosthetic", "intact", "left" or "right". */
+function cycleLegWords(s) {
+  const leg = s.cycle && s.cycle.leg;
+  if (leg !== 'L' && leg !== 'R') return '';
+  const L = limbs(s.side);
+  return (leg === L.a ? L.A : L.B).toLowerCase();
+}
+function patternWords(s, w) {
+  const x = s.stairs && s.stairs[w];
+  if (!x || !x.pattern) return '';
+  const L = limbs(s.side);
+  return PATTERN_WORDS[x.pattern] + (x.pattern === 'stepTo' && x.lead ? ', ' + (x.lead === L.a ? L.A : L.B).toLowerCase() + ' leg first' : '');
 }
 function saveSession() {
   const s = sessionFrom(S.result, S.form, cam ? 'camera' : S.source ? S.source.kind : 'video');
@@ -1083,14 +1334,56 @@ function addExampleHistory() {
     s.id += i;
     S.data.sessions.push(s);
   });
+  // The same simulated patient on stairs at the last three visits: one step at a time at first, then foot over foot and quicker.
+  const flights = [
+    { weeks: 8, note: '', g: { pattern: 'stepTo', first: 'R', cycleTime: 1.9 } },
+    { weeks: 4, note: 'New foot', g: { cycleTime: 1.7, stance: { L: 0.57, R: 0.67 }, offset: 0.455 } },
+    { weeks: 0, note: '', g: { cycleTime: 1.5, stance: { L: 0.58, R: 0.66 }, offset: 0.46 } },
+  ];
+  const act = S.form.activity;
+  flights.forEach((st, i) => {
+    const cap = simulateCapture(Object.assign({ stairs: true, view: 'side', way: 'both', steps: 8, fps: 30, noisePx: 1.2, seed: 41 + i }, st.g));
+    const tr = E.buildTracks(cap.frames)[0];
+    const r = E.analyzeStairs({ times: tr.times, poses: tr.poses, width: cap.W, height: cap.H }, Object.assign({ heightCm: 175, stepCm: 17 }, calOpts(cap)));
+    const d = new Date(Date.now() - st.weeks * 7 * 86400000);
+    const date = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    const s = sessionFrom(r, { patient: 'EXAMPLE', date, side: 'left', note: st.note, heightCm: '175' }, 'example', cap);
+    s.id += 's' + i;
+    S.data.sessions.push(s);
+  });
+  // And on an exercise bike at the same three visits, filmed from the prosthetic side; at the last one from the other side too.
+  const rides = [
+    { weeks: 8, note: '', g: { side: 'L', cadence: 56, cadenceTo: 60, ankleFixed: 102, kneeAtBottom: 48, lean: 28 } },
+    { weeks: 4, note: 'New foot', g: { side: 'L', cadence: 64, cadenceTo: 68, ankleFixed: 102, kneeAtBottom: 43, lean: 31 } },
+    { weeks: 0, note: '', g: { side: 'L', cadence: 71, cadenceTo: 75, ankleFixed: 102, kneeAtBottom: 38, lean: 34 } },
+    { weeks: 0, note: '', g: { side: 'R', cadence: 71, cadenceTo: 75, kneeAtBottom: 36, lean: 34 } },
+  ];
+  rides.forEach((st, i) => {
+    const cap = simulateCapture(Object.assign({ cycle: true, duration: 24, fps: 30, noisePx: 1.2, seed: 61 + i }, st.g));
+    const tr = E.buildTracks(cap.frames)[0];
+    const r = E.analyzeCycling({ times: tr.times, poses: tr.poses, width: cap.W, height: cap.H }, Object.assign({ heightCm: 175 }, calOpts(cap)));
+    const d = new Date(Date.now() - st.weeks * 7 * 86400000);
+    const date = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    const s = sessionFrom(r, { patient: 'EXAMPLE', date, side: 'left', note: st.note, heightCm: '175' }, 'example', cap);
+    s.id += 'c' + i;
+    S.data.sessions.push(s);
+  });
+  S.form.activity = act;
   S.history.patient = 'EXAMPLE'; S.history.metric = 'stancePct'; S.history.from = ''; S.history.to = '';
-  persist(); renderHistory(); toast('Five simulated sessions added under the code EXAMPLE.');
+  persist(); renderHistory(); toast('Twelve simulated sessions added under the code EXAMPLE: five walks, three on stairs and four on an exercise bike.');
 }
 const CSV_KEYS = ['cadence', 'speedMps', 'speed', 'strideTime', 'strideCv', 'dsPct', 'stepTimeL', 'stepTimeR', 'stanceTimeL', 'stanceTimeR', 'swingTimeL', 'swingTimeR', 'stancePctL', 'stancePctR', 'stepLenL', 'stepLenR', 'stepLenML', 'stepLenMR', 'kneeRangeL', 'kneeRangeR', 'kneePeakL', 'kneePeakR', 'hipRangeL', 'hipRangeR', 'leanFwd', 'leanSide', 'swayRange', 'pelvicRange', 'shoulderRange', 'stanceWidth', 'stanceWidthCm'];
+/* The stairs numbers of a session: going up, then coming down. */
+const STAIR_KEYS = ['Up', 'Down'].flatMap((W) => ['stSteps', 'stPace', 'stCadence', 'stSpeed', 'stDs', 'stLeanFwd', 'stLeanSide', 'stSway', 'stPelvic', 'stWidth', 'stWidthCm'].map((k) => k + W)
+  .concat(['stStepTime', 'stStance', 'stSwing', 'stKneePeak', 'stKneeRange', 'stKneeLand', 'stHipRange', 'stKneeIn'].flatMap((k) => [k + W + 'L', k + W + 'R'])));
+/* The cycling numbers of a session; the ones for one leg are filled for the leg that was toward the camera. */
+const CYCLE_KEYS = ['cyCadence', 'cyCadenceLow', 'cyCadenceHigh', 'cyUneven', 'cyTurns', 'cyLean', 'cyRock']
+  .concat(['cyKneeTop', 'cyKneeBottom', 'cyKneeRange', 'cyHipMost', 'cyHipLeast', 'cyHipRange', 'cyAnkleRange', 'cyHipUp', 'cyHipFore', 'cyHipUpCm', 'cyHipForeCm'].flatMap((k) => [k + 'L', k + 'R']));
+const ACT_WORDS = { walk: 'walking', stairs: 'stairs', cycle: 'cycling' };
 function toCsv(list) {
   const q = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['patient', 'date', 'camera_view', 'prosthetic_side', 'height_cm', 'tracking', 'note', 'footage_file', 'calibrated_distance_m', 'level_checked', 'picture_off_level_deg', 'lengths_scaled_from'].concat(CSV_KEYS);
-  const rows = list.map((s) => { const c = s.cal || {}; return [s.patient, s.date, s.view, s.side, s.heightCm, s.q && s.q.level, s.note, s.video, c.dist, c.level ? 'yes' : 'no', c.roll, scaleOf(s)].concat(CSV_KEYS.map((k) => (s.m || {})[k])).map(q).join(','); });
+  const head = ['patient', 'date', 'measured', 'camera_view', 'prosthetic_side', 'height_cm', 'step_height_cm', 'tracking', 'note', 'footage_file', 'calibrated_distance_m', 'level_checked', 'picture_off_level_deg', 'lengths_scaled_from', 'stairs_pattern_up', 'stairs_pattern_down', 'cycling_leg'].concat(CSV_KEYS, STAIR_KEYS, CYCLE_KEYS);
+  const rows = list.map((s) => { const c = s.cal || {}; return [s.patient, s.date, ACT_WORDS[activityOf(s)], s.view, s.side, s.heightCm, s.stepCm, s.q && s.q.level, s.note, s.video, c.dist, c.level ? 'yes' : 'no', c.roll, scaleOf(s), patternWords(s, 'up'), patternWords(s, 'down'), s.cycle && s.cycle.leg ? (s.cycle.leg === 'L' ? 'left' : 'right') : ''].concat(CSV_KEYS.concat(STAIR_KEYS, CYCLE_KEYS).map((k) => (s.m || {})[k])).map(q).join(','); });
   return [head.join(',')].concat(rows).join('\n');
 }
 function download(name, data, type) {
@@ -1167,16 +1460,20 @@ function renderHistory() {
     });
     return btn;
   };
-  const head = ['Date', 'View', 'Cadence', 'Speed', 'Step time, ' + L.A.toLowerCase() + ' / ' + L.B.toLowerCase(), 'Tracking', 'Calibration', 'Note', 'Footage file', ''];
+  // A stairs session shows its pace and step time going up, or coming down where it has no way up.
+  const way = (s) => (isNum((s.m || {}).stPaceUp) || !isNum((s.m || {}).stPaceDown) ? 'Up' : 'Down');
+  const paces = (s) => ['Up', 'Down'].filter((W) => isNum((s.m || {})['stPace' + W])).map((W) => (s.m['stPace' + W]).toFixed(0) + (W === 'Up' ? ' up' : ' down')).join(', ') || '–';
+  const head = ['Date', 'Measured', 'Steps or turns a minute', 'Speed', 'Step time, ' + L.A.toLowerCase() + ' / ' + L.B.toLowerCase(), 'Tracking', 'Calibration', 'Note', 'Footage file', ''];
   const tbl = el('table', {}, el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { class: i >= 2 && i <= 4 ? 'num' : '', text: h })))),
-    el('tbody', {}, mine.slice().reverse().map((s) => el('tr', {},
-      el('td', { text: niceDate(s.date, true) }), el('td', { text: s.view === 'side' ? 'Side' : 'Front' }),
-      el('td', { class: 'num', text: cell(s, 'cadence', 0) }),
-      el('td', { class: 'num', text: isNum((s.m || {}).speedMps) ? cell(s, 'speedMps', 2) + ' m/s' : isNum((s.m || {}).speed) ? cell(s, 'speed', 2) + ' leg/s' : '–' }),
-      el('td', { class: 'num', text: pair(s, 'stepTime', 2) }),
+    el('tbody', {}, mine.slice().reverse().map((s) => { const stairs = activityOf(s) === 'stairs', cycle = activityOf(s) === 'cycle', pat = stairs ? [patternWords(s, 'up'), patternWords(s, 'down')].filter(Boolean) : []; return el('tr', {},
+      el('td', { text: niceDate(s.date, true) }),
+      el('td', { text: cycle ? 'Cycling' + (cycleLegWords(s) ? ', ' + cycleLegWords(s) + ' leg' : '') : (stairs ? 'Stairs, ' : 'Walk, ') + (s.view === 'side' ? 'side' : stairs ? 'from the foot' : 'front') + (pat.length ? ' (' + [...new Set(pat)].join('; ').toLowerCase() + ')' : '') }),
+      el('td', { class: 'num', text: cycle ? (isNum((s.m || {}).cyCadence) ? cell(s, 'cyCadence', 0) + ' turns' : '–') : stairs ? paces(s) : cell(s, 'cadence', 0) }),
+      el('td', { class: 'num', text: cycle ? '–' : stairs ? (isNum((s.m || {})['stSpeed' + way(s)]) ? cell(s, 'stSpeed' + way(s), 2) + ' m/s ' + way(s).toLowerCase() : '–') : isNum((s.m || {}).speedMps) ? cell(s, 'speedMps', 2) + ' m/s' : isNum((s.m || {}).speed) ? cell(s, 'speed', 2) + ' leg/s' : '–' }),
+      el('td', { class: 'num', text: cycle ? '–' : stairs ? pair(s, 'stStepTime' + way(s), 2) + (pair(s, 'stStepTime' + way(s), 2) === '–' ? '' : ' ' + way(s).toLowerCase()) : pair(s, 'stepTime', 2) }),
       el('td', { text: s.q ? (s.q.level === 'good' ? 'Good' : s.q.level === 'warn' ? 'With cautions' : 'Poor') : '' }),
       el('td', { text: calWords(s) }),
-      el('td', { text: s.note || '' }), el('td', { class: 'file', text: s.video || '' }), el('td', {}, del(s))))));
+      el('td', { text: s.note || '' }), el('td', { class: 'file', text: s.video || '' }), el('td', {}, del(s))); })));
 
   const stamp = todayISO();
   const backup = () => {
@@ -1202,16 +1499,22 @@ function renderHistory() {
 
 /* ------------------------------------------------------------------ session details form */
 function syncForm() {
-  $('#f-patient').value = S.form.patient; $('#f-height').value = S.form.heightCm; $('#f-date').value = S.form.date; $('#f-note').value = S.form.note;
-  for (const n of ['side', 'camera']) { const r = document.querySelector('input[name="' + n + '"][value="' + S.form[n] + '"]'); if (r) r.checked = true; }
+  $('#f-patient').value = S.form.patient; $('#f-height').value = S.form.heightCm; $('#f-date').value = S.form.date; $('#f-note').value = S.form.note; $('#f-step').value = S.form.stepCm;
+  for (const n of ['side', 'camera', 'activity']) { const r = document.querySelector('input[name="' + n + '"][value="' + S.form[n] + '"]'); if (r) r.checked = true; }
+  const stairs = S.form.activity === 'stairs', cycle = S.form.activity === 'cycle';
+  $('#field-step').hidden = !stairs;                    // the step height is only asked for on stairs
+  $('#cam-front + label').textContent = stairs ? 'From the foot of the stairs' : 'From front or back';
+  $('#cam-front').disabled = cycle;                     // a rider is measured from the side only
 }
 function bindForm() {
   $('#f-patient').addEventListener('input', (e) => { S.form.patient = e.target.value; renderSaveBar(); });
-  $('#f-date').addEventListener('change', (e) => { S.form.date = e.target.value || todayISO(); renderSaveBar(); });
+  $('#f-date').addEventListener('change', (e) => { S.form.date = e.target.value || todayISO(); afterPress(renderSaveBar); });
   $('#f-note').addEventListener('input', (e) => { S.form.note = e.target.value; });
-  $('#f-height').addEventListener('change', (e) => { S.form.heightCm = e.target.value; if (S.capture) compute(); });
+  $('#f-height').addEventListener('change', (e) => { S.form.heightCm = e.target.value; if (S.capture) compute(true); });
   document.querySelectorAll('input[name="side"]').forEach((r) => r.addEventListener('change', () => { S.form.side = r.value; S.savedId = null; renderStage(); renderResults(); Replay.refresh(); }));
   document.querySelectorAll('input[name="camera"]').forEach((r) => r.addEventListener('change', () => { S.form.camera = r.value; if (S.capture) compute(); }));
+  document.querySelectorAll('input[name="activity"]').forEach((r) => r.addEventListener('change', () => { S.form.activity = r.value; if (r.value === 'cycle' && S.form.camera === 'front') S.form.camera = 'auto'; syncForm(); if (S.capture) compute(); else { renderStage(); renderResults(); } }));
+  $('#f-step').addEventListener('change', (e) => { S.form.stepCm = e.target.value; if (S.capture && S.form.activity === 'stairs') compute(true); });
 }
 
 /* ------------------------------------------------------------------ navigation and start-up */

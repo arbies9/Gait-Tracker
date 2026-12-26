@@ -83,7 +83,7 @@ function calOpts(cap) {
   const k = E.calibrate(c, cap.W, cap.H);
   return { mPerPx: k.mPerPx, rollDeg: isNum(k.rollDeg) && Math.abs(k.rollDeg) <= E.MAX_ROLL ? k.rollDeg : null };
 }
-const analyzeOpts = (cap) => Object.assign({ view: S.form.camera, heightCm: parseFloat(S.form.heightCm) || null }, calOpts(cap));
+const analyzeOpts = (cap) => Object.assign({ view: S.form.camera, heightCm: parseFloat(S.form.heightCm) || null, stepCm: parseFloat(S.form.stepCm) || null }, calOpts(cap));
 /** A short text that changes whenever the calibration does. */
 const calSig = (c) => (c ? JSON.stringify([c.dist && [c.dist.a, c.dist.b, c.dist.m], c.up && [c.up.a, c.up.b]]) : '');
 
@@ -103,7 +103,15 @@ function calSummary(r, cap) {
   const k = cap && cap.W ? E.calibrate(c, cap.W, cap.H) : {};
   const cm = (m) => Math.round(100 * m) + ' cm';
   let distOk = null;
-  if (side) {
+  if (r.activity === 'stairs') {
+    // On stairs the steps themselves are the measure: marks on the floor lie nearer or further than the stairs do.
+    const st = r.stairs.step;
+    if (isNum(st.cm)) lines.push('Step height: ' + (+st.cm.toFixed(1)) + ' cm, as entered.' + (sc.legByStep && sc.legByHeight ? ' By the steps in the picture the patient’s leg would measure ' + cm(sc.legByStep) + ' from hip to ankle; the height entered suggests ' + cm(sc.legByHeight) + '.' : ''));
+    else lines.push('Step height: not entered, so the ' + (r.stairs.up && !r.stairs.down ? 'climbing speed' : r.stairs.down && !r.stairs.up ? 'speed of descent' : 'speed on the stairs') + ' is not given.' + (isNum(st.seenCm) ? ' By the patient’s height, one step looks about ' + st.seenCm + ' cm high.' : ''));
+  } else if (r.activity === 'cycle') {
+    // On a bike nothing is measured along the floor: only how far the hip moves on the saddle has a length.
+    lines.push('Distance: not used for cycling. ' + (sc.source === 'height' ? 'How far the hip moves on the saddle is scaled from the patient’s height.' : 'How far the hip moves on the saddle is given as a share of leg length; enter the patient’s height for centimetres.'));
+  } else if (side) {
     distOk = sc.source === 'marks';
     if (distOk) lines.push('Distance: floor marks ' + distWords(c.dist) + ' apart. By this scale the patient’s leg measures ' + cm(sc.legByMarks) + ' from hip to ankle' + (sc.legByHeight ? '; the height entered suggests ' + cm(sc.legByHeight) + '.' : '.'));
     else if (sc.source === 'height') lines.push('Distance: not calibrated. Lengths and speed are estimated from the patient’s height, taking the leg as ' + (100 * E.LEG_TO_HEIGHT).toFixed(1) + '% of it.');
@@ -121,13 +129,16 @@ function calSummary(r, cap) {
     lines.push(levelOk ? 'Level: the phone’s own sensor read ' + degWords(s.roll) + ' off level during the walk, which is level enough. No upright was marked.'
       : 'Level: the phone’s own sensor read ' + degWords(s.roll) + ' off level during the walk, and no upright was marked. Lean and tilt angles may be off by about that much.');
   } else lines.push('Level: not checked. Lean and tilt angles assume the camera was level.');
-  if (s && isNum(s.pitch) && Math.abs(s.pitch) > 5) lines.push('The phone pointed ' + Math.abs(s.pitch).toFixed(0) + '° ' + (s.pitch < 0 ? 'downward' : 'upward') + '. A camera that looks up or down changes how long the legs and trunk appear; stand it upright at about hip height.');
+  // From the foot of a flight of stairs the camera is tipped up on purpose.
+  if (s && isNum(s.pitch) && Math.abs(s.pitch) > 5 && !(r.activity === 'stairs' && r.view === 'front')) lines.push('The phone pointed ' + Math.abs(s.pitch).toFixed(0) + '° ' + (s.pitch < 0 ? 'downward' : 'upward') + '. A camera that looks up or down changes how long the legs and trunk appear; stand it upright at about hip height.');
   if (c.moved) lines.push('The phone was moved after it was calibrated.');
   const whole = (distOk === null || distOk) && levelOk, all = whole && !c.moved;       // whole: everything this view needs
-  const title = whole ? (c.moved ? 'Calibrated, but the phone was moved afterwards' : side ? 'Calibrated for distance and level' : 'Calibrated for level')
+  const title = whole ? (c.moved ? 'Calibrated, but the phone was moved afterwards' : side && distOk ? 'Calibrated for distance and level' : 'Calibrated for level')
     : !distOk && !levelOk ? 'Not calibrated'
     : distOk ? 'Calibrated for distance, not for level' : 'Calibrated for level, not for distance';
   const sub = all ? (isNum(c.at) ? 'Set at ' + clockWords(c.at) + ' for this camera position.' : 'Set for this camera position.')
+    : r.activity === 'stairs' ? 'Step counts, timing and the knee and hip angles do not depend on calibration. Lean and tilt angles depend on the camera being level.'
+    : r.activity === 'cycle' ? 'The pedalling rate and the knee, hip and ankle angles do not depend on calibration. Trunk lean depends on the camera being level.'
     : 'Step timing, the differences between the legs and the knee and hip angles do not depend on calibration. Lengths in real units and lean angles do.';
   return { tone: all ? 'good' : 'warn', title, sub, lines, distOk, levelOk, how };
 }

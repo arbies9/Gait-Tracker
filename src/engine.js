@@ -21,7 +21,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '0.2.3';
+  const VERSION = '0.3.0';
 
   // MediaPipe pose landmark indices.
   const LM = {
@@ -405,7 +405,15 @@
    * jumping sideways between frames. Returns { wrong, outside }: frames removed because the
    * pose was implausible, and frames removed because the body was partly out of the picture.
    */
-  function screenFrames(times, poses, width, height) {
+  function screenFrames(times, poses, width, height, shortest, seated) {
+    // seated: the person is sitting on a bike. The thigh then comes up level with the hip on every
+    // turn of the pedals, the trunk leans far forward, and the leg away from the camera is hidden
+    // behind the bike, so the pose model can only guess at it. None of that is a tracking fault.
+    // Only the trunk is checked then: that it is in the picture and moves smoothly.
+    // How far a thigh or shank may shrink in the picture before the frame is taken for a tracking
+    // fault. In level walking a leg never points far toward the camera. On stairs it does (a lifted
+    // thigh, or the shank of a leg reaching down a step, seen along the stairs), so the caller allows more.
+    const least = shortest || 0.4;
     const idx = [];
     let outside = 0;
     for (let i = 0; i < poses.length; i++) if (poses[i]) idx.push(i);
@@ -422,20 +430,22 @@
     for (const i of idx) {
       const p = poses[i], sz = torsoOf(p);
       let wrong = false;
-      segs.forEach(([a, b], k) => { const r = len(p, a, b) / sz / med[k]; if (r < 0.4 || r > 1.75) wrong = true; });
-      for (const [h, k, a] of [[LM.lHip, LM.lKnee, LM.lAnk], [LM.rHip, LM.rKnee, LM.rAnk]]) {
-        if (p[k][1] < p[h][1] + 0.15 * thigh * sz) wrong = true;       // knee not below the hip
-        if (p[a][1] < p[k][1] + 0.1 * shank * sz) wrong = true;        // ankle not below the knee
+      if (!seated) {
+        segs.forEach(([a, b], k) => { const r = len(p, a, b) / sz / med[k]; if (r < least || r > 1.75) wrong = true; });
+        for (const [h, k, a] of [[LM.lHip, LM.lKnee, LM.lAnk], [LM.rHip, LM.rKnee, LM.rAnk]]) {
+          if (p[k][1] < p[h][1] + 0.15 * thigh * sz) wrong = true;       // knee not below the hip
+          if (p[a][1] < p[k][1] + 0.1 * shank * sz) wrong = true;        // ankle not below the knee
+        }
+        if (mid(p[LM.lSh], p[LM.rSh])[1] > mid(p[LM.lHip], p[LM.rHip])[1] - 0.5 * sz) wrong = true; // trunk far from upright
       }
-      if (mid(p[LM.lSh], p[LM.rSh])[1] > mid(p[LM.lHip], p[LM.rHip])[1] - 0.5 * sz) wrong = true; // trunk far from upright
       let out = false;
-      if (width && height) for (const j of body) if (p[j][0] < 0 || p[j][0] > width || p[j][1] < 0 || p[j][1] > height) out = true;
+      if (width && height) for (const j of (seated ? body.slice(0, 4) : body)) if (p[j][0] < 0 || p[j][0] > width || p[j][1] < 0 || p[j][1] > height) out = true;
       if (out && !wrong) outside++;
       if (wrong || out) bad.add(i);
     }
     // A knee or ankle that jumps away from where its neighbouring frames put it (relative to the
     // pelvis) and jumps back is a one-off tracking error, often a brief left/right mix-up.
-    {
+    if (!seated) {
       const ok0 = idx.filter((i) => !bad.has(i));
       const relPos = (p, j) => { const h = mid(p[LM.lHip], p[LM.rHip]), sz = torsoOf(p); return [(p[j][0] - h[0]) / sz, (p[j][1] - h[1]) / sz]; };
       for (let q = 0; q < ok0.length; q++) {
@@ -451,20 +461,28 @@
       }
     }
     // The trunk moves smoothly: compare each frame with a straight-line fit through its neighbours.
+    // (Seated on a bike, the hip and shoulder away from the camera are guesses that wander, so each
+    // side of the trunk is judged by itself and a frame goes only if both sides jump.)
     const centre = (p) => { const h = mid(p[LM.lHip], p[LM.rHip]), sh = mid(p[LM.lSh], p[LM.rSh]); return [h[0], h[1], sh[0], sh[1]]; };
+    const sideOf = (hipJ, shJ) => (p) => [p[hipJ][0], p[hipJ][1], p[shJ][0], p[shJ][1]];
     const good = idx.filter((i) => !bad.has(i));
     for (let q = 0; q < good.length; q++) {
-      const i = good[q], c = centre(poses[i]), limit = 0.14 * leg * torsoOf(poses[i]);
+      const i = good[q], limit = 0.14 * leg * torsoOf(poses[i]);
       const nb = [];
       for (let k = Math.max(0, q - 6); k <= Math.min(good.length - 1, q + 6); k++) if (k !== q && Math.abs(times[good[k]] - times[i]) <= 0.22) nb.push(good[k]);
       if (nb.length < 4 || !(nb.some((k) => k < i) && nb.some((k) => k > i))) continue;
-      for (let dim = 0; dim < 4; dim++) {
-        let sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (const k of nb) { const x = times[k] - times[i], y = centre(poses[k])[dim]; sx += x; sy += y; sxx += x * x; sxy += x * y; }
-        const den = nb.length * sxx - sx * sx;
-        const predicted = den > 1e-12 ? (sy - ((nb.length * sxy - sx * sy) / den) * sx) / nb.length : sy / nb.length;
-        if (Math.abs(c[dim] - predicted) > limit) { bad.add(i); break; }
-      }
+      const jumps = (where) => {
+        const c = where(poses[i]);
+        for (let dim = 0; dim < 4; dim++) {
+          let sx = 0, sy = 0, sxx = 0, sxy = 0;
+          for (const k of nb) { const x = times[k] - times[i], y = where(poses[k])[dim]; sx += x; sy += y; sxx += x * x; sxy += x * y; }
+          const den = nb.length * sxx - sx * sx;
+          const predicted = den > 1e-12 ? (sy - ((nb.length * sxy - sx * sy) / den) * sx) / nb.length : sy / nb.length;
+          if (Math.abs(c[dim] - predicted) > limit) return true;
+        }
+        return false;
+      };
+      if (seated ? jumps(sideOf(LM.lHip, LM.lSh)) && jumps(sideOf(LM.rHip, LM.rSh)) : jumps(centre)) bad.add(i);
     }
     for (const i of bad) poses[i] = null;
     return { wrong: bad.size - outside, outside };
@@ -606,14 +624,14 @@
   /* ------------------------------------------------------------------ main analysis */
 
   /**
-   * Analyse one person's walk.
-   * input: { times: number[], poses: (pose|null)[], width, height }
-   * opts:  { view: 'auto'|'side'|'front', heightCm: number|null,
-   *          mPerPx: metres per picture pixel along the walking line (from calibrate), or null,
-   *          rollDeg: how far the picture is turned clockwise (from calibrate), or null }
+   * What every kind of measurement starts with: tidy the joint positions, level the picture, work
+   * out the body's size and which way the camera is looking, and note what may make the reading
+   * unreliable. Returns a failed result ({ ok: false, error, message }) when there is nothing to
+   * measure, or everything the measurements themselves build on.
+   * opts: { view: 'auto'|'side'|'front', heightCm, rollDeg, limbsMayShorten (stairs: a leg may point toward the camera),
+   *         seated (cycling: only the trunk is checked for tracking faults, and the legs are not swapped) }
    */
-  function analyze(input, opts) {
-    opts = Object.assign({ view: 'auto', heightCm: null, mPerPx: null, rollDeg: null }, opts || {});
+  function setup(input, opts) {
     const times = input.times.slice();
     const poses = input.poses.map((p) => (p ? normPose(p) : null));
     const nSrc = times.length;
@@ -623,11 +641,14 @@
     const fail = (code, text) => ({ ok: false, error: code, message: text, quality, version: VERSION });
 
     if (nFound < 12) return fail('no_person', 'No person could be tracked in this video.');
-    quality.swapsFixed = fixLegSwaps(times, poses).fixed;
-    const screened = screenFrames(times, poses, input.width, input.height);
+    // (On a bike the legs are not put right against each other: the hidden one is only a guess, and
+    // swapping its joints with the visible leg's would spoil the leg that can be measured.)
+    const seated = !!(opts && opts.seated);
+    quality.swapsFixed = seated ? 0 : fixLegSwaps(times, poses).fixed;
+    const screened = screenFrames(times, poses, input.width, input.height, opts && opts.limbsMayShorten ? 0.15 : 0.4, seated);
     quality.glitchFrames = screened.wrong;
     quality.outsideFrames = screened.outside;
-    const swapsLeft = fixLegSwaps(times, poses, false).unmatched;
+    const swapsLeft = seated ? 0 : fixLegSwaps(times, poses, false).unmatched;
     const d = prepare(times, poses);
     if (!d || !d.segments.length) {
       if (screened.wrong + screened.outside > 0.4 * nFound) return fail('out_of_view', 'The body could not be followed: for most of the video it was partly outside the picture or hidden. Film from further back so the whole body stays in view.');
@@ -723,11 +744,40 @@
     const legByHeight = isNum(opts.heightCm) && opts.heightCm > 50 ? (opts.heightCm / 100) * LEG_TO_HEIGHT : null;
     result.scale.legByHeight = legByHeight ? round(legByHeight, 3) : null;
 
+    return { input, opts, times, poses, d, fs, n, X, Y, V, ok, T, each, hipX, hipY, shX, shY, torso, legLen, viewRatio, S, viewR, face, sideways, view, quality, flag, result, legByHeight, roll, duration };
+  }
+
+  /**
+   * Analyse one person's walk.
+   * input: { times: number[], poses: (pose|null)[], width, height }
+   * opts:  { view: 'auto'|'side'|'front', heightCm: number|null,
+   *          mPerPx: metres per picture pixel along the walking line (from calibrate), or null,
+   *          rollDeg: how far the picture is turned clockwise (from calibrate), or null }
+   */
+  function analyze(input, opts) {
+    opts = Object.assign({ view: 'auto', heightCm: null, mPerPx: null, rollDeg: null }, opts || {});
+    const c = setup(input, opts);
+    if (c.ok === false) return c;            // nothing to measure: setup has said why
+    const { d, fs, n, X, Y, ok, T, each, hipX, hipY, shX, shY, legLen, viewRatio, S, face, quality, flag, result, legByHeight, view } = c;
     if (view === 'side') analyzeSide(); else analyzeFront();
     return result;
 
     /* -------------------------------------------------------------- side view */
     function analyzeSide() {
+      // A rider on a bike is not a walker, though the legs go round in a rhythm that could be read
+      // as steps. Walking, a foot travels far along and little up and down under its hip; on the
+      // pedals it goes up and down at least as far as it goes along.
+      {
+        const vis = quality.legVisibility || { L: 1, R: 1 }, hipJ = vis.L >= vis.R ? LM.lHip : LM.rHip, ankJ = vis.L >= vis.R ? LM.lAnk : LM.rAnk;
+        const xs = [], ys = [];
+        for (let i = 0; i < n; i++) if (ok[i]) { xs.push(X[ankJ][i] - X[hipJ][i]); ys.push(Y[ankJ][i] - Y[hipJ][i]); }
+        const wide = percentile(xs, 0.95) - percentile(xs, 0.05), tall = percentile(ys, 0.95) - percentile(ys, 0.05);
+        quality.footUpDown = round(tall / S, 2);
+        if (tall > 0.3 * S && tall > 0.9 * wide) {
+          flag('bad', 'pedalling', 'This does not look like walking: the feet go up and down more than they go along. If the patient is riding a bike, choose Cycling under Session details.');
+          return;
+        }
+      }
       const dirMask = (sgn) => { const m = new Uint8Array(n); for (let i = 0; i < n; i++) m[i] = ok[i] && sgn * face[i] > 0.08 && viewRatio[i] < 0.6 ? 1 : 0; return m; };
       const passes = [];
       for (const sgn of [1, -1]) for (const [i0, i1] of runs(dirMask(sgn), Math.round(1.0 * fs))) passes.push({ i0, i1, dir: sgn });
@@ -1035,5 +1085,5 @@
     return round(200 * (a - b) / (a + b), 1);
   }
 
-  return { VERSION, LM, LEG_TO_HEIGHT, MAX_ROLL, analyze, calibrate, tilt, buildTracks, distinctPoses, normPose, asymmetry, _internal: { lowpass, findPeaks, dominantPeriod, prepare, fixLegSwaps, screenFrames, cyclicRange, percentile, median, mean, sd } };
+  return { VERSION, LM, LEG_TO_HEIGHT, MAX_ROLL, analyze, calibrate, tilt, buildTracks, distinctPoses, normPose, asymmetry, _internal: { lowpass, findPeaks, dominantPeriod, prepare, fixLegSwaps, screenFrames, cyclicRange, percentile, median, mean, sd, setup, runs, movingAverage, sampleAt, refine, round, clamp, isNum, LEG, OTHER, DEG } };
 });

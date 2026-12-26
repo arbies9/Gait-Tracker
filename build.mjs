@@ -6,8 +6,8 @@ const safe = (js) => js.replace(/<\/script/gi, '<\\/script');
 let html = read('./src/template.html');
 const parts = {
   '/*__CSS__*/': read('./src/styles.css'),
-  '/*__ENGINE__*/': safe(read('./src/engine.js')),
-  '/*__SYNTH__*/': safe(read('./src/synth.js')),
+  '/*__ENGINE__*/': safe([read('./src/engine.js'), read('./src/engine-stairs.js'), read('./src/engine-cycle.js')].join('\n')),
+  '/*__SYNTH__*/': safe([read('./src/synth.js'), read('./src/synth-stairs.js'), read('./src/synth-cycle.js')].join('\n')),
   '/*__APP__*/': safe([read('./src/vendor-qr.js'), read('./src/app-a.js'), read('./src/app-b.js'), read('./src/wire.js'), read('./src/link.js'), read('./src/progress.js'), read('./src/xlsx.js'), read('./src/export.js'), read('./src/calib.js'), read('./src/app-c.js')].join('\n')),
 };
 for (const [mark, text] of Object.entries(parts)) {

@@ -14,18 +14,24 @@ function drawPose(ctx, pose, W, opt) {
   const cv = ctx.canvas, shown = cv && cv.clientWidth ? Math.max(cv.width / cv.clientWidth, cv.height / Math.max(1, cv.clientHeight)) : W / 420;
   const lw = opt && opt.lw ? opt.lw : clamp(3 * shown, 2, 18);
   const colorOf = (a, b) => { const s = legOf(b) || legOf(a); return !s ? '#f2f2ee' : (s === L.a ? colA : colB); };
+  // opt.faint: a leg the camera cannot see (behind a bike). The model's guess at it is shown as a thin broken line, not as a measurement.
+  const faint = (opt && opt.faint) || null;
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   for (const pass of [0, 1]) {
     for (const [a, b] of BONES) {
       const p = pose[a], q = pose[b];
       ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]);
+      if (faint && (legOf(b) || legOf(a)) === faint) {
+        if (pass === 1) { ctx.strokeStyle = 'rgba(242,242,238,0.5)'; ctx.lineWidth = Math.max(1, lw * 0.5); ctx.setLineDash([lw * 1.2, lw * 1.8]); ctx.stroke(); ctx.setLineDash([]); }
+        continue;
+      }
       if (pass === 0) { ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = lw + 3; }
       else { ctx.strokeStyle = opt && opt.dim ? 'rgba(242,242,238,0.45)' : colorOf(a, b); ctx.lineWidth = lw; ctx.globalAlpha = Math.min(p[2], q[2]) < 0.5 ? 0.55 : 1; }
       ctx.stroke(); ctx.globalAlpha = 1;
     }
   }
   const dot = (j, r) => { ctx.beginPath(); ctx.arc(pose[j][0], pose[j][1], r, 0, 7); ctx.fillStyle = '#f2f2ee'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.stroke(); };
-  if (!(opt && opt.dim)) for (const j of [23, 24, 25, 26, 27, 28, 11, 12]) dot(j, lw * 0.9);
+  if (!(opt && opt.dim)) for (const j of [23, 24, 25, 26, 27, 28, 11, 12]) if (!(faint && legOf(j) === faint)) dot(j, lw * 0.9);
   dot(0, lw * 1.6);
   // A bar under a foot while the engine says it is on the ground: a check you can see.
   if (opt && opt.down) {
@@ -59,6 +65,14 @@ const Replay = (() => {
     const k = Math.abs(ts[hi] - time) < Math.abs(ts[lo] - time) ? hi : lo;
     return Math.abs(ts[k] - time) <= 0.12 ? tr.poses[k] : null;
   }
+  /** On a bike: which leg is hidden, and whether the model called the visible leg by the other leg's name. */
+  function seated() {
+    const r = S.result, c = r && r.ok && r.activity === 'cycle' ? r.cycling : null;
+    if (!c) return null;
+    return { faint: c.leg === 'L' ? 'R' : 'L', renamed: !!(r.quality.trackedAs && r.quality.trackedAs !== c.leg) };
+  }
+  const SWAPS = [[1, 4], [2, 5], [3, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22], [23, 24], [25, 26], [27, 28], [29, 30], [31, 32]];
+  const swapSides = (pose) => { const out = pose.slice(); for (const [a, b] of SWAPS) { out[a] = pose[b]; out[b] = pose[a]; } return out; };
   function downAt(time) {
     const f = S.result && S.result.footfalls;
     if (!f) return null;
@@ -87,7 +101,15 @@ const Replay = (() => {
     size(cap.W, cap.H);
     const ctx = c.getContext('2d');
     ctx.clearRect(0, 0, cap.W, cap.H);
-    if (!S.source || S.source.kind !== 'video') { ctx.fillStyle = '#101214'; ctx.fillRect(0, 0, cap.W, cap.H); }
+    if (!S.source || S.source.kind !== 'video') {
+      ctx.fillStyle = '#101214'; ctx.fillRect(0, 0, cap.W, cap.H);
+      // An example has no video behind it. Where it shows stairs, they are drawn in, so the figure is not climbing thin air.
+      if (cap.backdrop) {
+        const shown = c.clientWidth ? Math.max(c.width / c.clientWidth, c.height / Math.max(1, c.clientHeight)) : cap.W / 420;
+        ctx.strokeStyle = 'rgba(242,242,238,0.3)'; ctx.lineWidth = clamp(1.5 * shown, 1.5, 9); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        for (const line of cap.backdrop) { ctx.beginPath(); line.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.stroke(); }
+      }
+    }
     draw(ctx, time);
   }
   /** The tracking at one moment, in the recording's own pixels: anyone else in grey, the walker in
@@ -96,7 +118,7 @@ const Replay = (() => {
     const cap = S.capture, tr = track();
     if (!cap) return;
     (cap.tracks || []).forEach((other) => { if (other !== tr && other.duration >= 1) { const p = poseAt(other, time); if (p) drawPose(ctx, p, cap.W, Object.assign({ dim: true }, opt)); } });
-    if (tr) { const p = poseAt(tr, time); if (p) drawPose(ctx, p, cap.W, Object.assign({ down: downAt(time) }, opt)); }
+    if (tr) { const p = poseAt(tr, time), bike = seated(); if (p) drawPose(ctx, bike && bike.renamed ? swapSides(p) : p, cap.W, Object.assign({ down: downAt(time), faint: bike ? bike.faint : null }, opt)); }
   }
   /** Poses arriving while tracking is still running. */
   function live(poses, W, H) {
@@ -219,12 +241,19 @@ function crosshair(svg, x0, x1, at) {
 
 /* ------------------------------------------------------------------ chart: foot contact timeline */
 function footfallChart(r, L) {
-  const f = r.footfalls, cA = 'var(--p)', cB = 'var(--i)';
-  const rows = [{ name: L.A + ' foot on the ground', short: L.A, color: cA, bars: f[L.a] }, { name: L.B + ' foot on the ground', short: L.B, color: cB, bars: f[L.b] }];
+  const f = r.footfalls, cA = 'var(--p)', cB = 'var(--i)', stairs = r.activity === 'stairs';
+  // On stairs a foot is "down" on a step as well as on the floor at either end.
+  const where = stairs ? 'down' : 'on the ground';
+  const rows = [{ name: L.A + ' foot ' + where, short: L.A, color: cA, bars: f[L.a] }, { name: L.B + ' foot ' + where, short: L.B, color: cB, bars: f[L.b] }];
   const t0 = Math.min(...f.passes.map((p) => p.t0)), t1 = Math.max(...f.passes.map((p) => p.t1));
   const all = rows.flatMap((row, ri) => row.bars.map((b) => ({ b, ri }))).sort((x, y) => x.b.t0 - y.b.t0);
   let fresh = true;
-  const about = 'Each bar is one stretch of a foot on the ground, from landing to lift-off. Uneven bar lengths between the two rows show uneven weight-bearing time. Gaps between groups are turns or stretches that could not be measured.';
+  // Seen along the stairs the moment of landing reads early, so the bars are not offered there as a measure of weight-bearing time.
+  const about = stairs && r.view !== 'side'
+    ? 'Each bar is one stretch of a foot standing on a step (or on the floor at either end). Seen along the stairs, the moment a foot lands cannot be read exactly, so read the order and rhythm of the steps here; how long each foot stands on a step is measured from the side. The gap between two groups is the turn between going up and coming down.'
+    : stairs
+      ? 'Each bar is one stretch of a foot standing on a step (or on the floor at either end), from landing to lift-off. Uneven bar lengths between the two rows show uneven weight-bearing time. The gap between two groups is the turn between going up and coming down.'
+      : 'Each bar is one stretch of a foot on the ground, from landing to lift-off. Uneven bar lengths between the two rows show uneven weight-bearing time. Gaps between groups are turns or stretches that could not be measured.';
   return chartFigure({
     title: 'Foot contact timeline',
     sub: about + ' Press a bar to move the recording to that moment.', stillSub: about,
@@ -232,13 +261,15 @@ function footfallChart(r, L) {
     draw(plot, w, tip, still) {
       // On the page a long walk scrolls sideways. As a still picture for a file it is fitted to the width.
       const span = Math.max(1, t1 - t0), pps = Math.max(still ? 9 : 34, (w - 20) / span);
-      const width = Math.max(w, Math.ceil(span * pps) + 20), rowH = 46, top = 4, H = top + rowH * 2 + 24;
+      const width = Math.max(w, Math.ceil(span * pps) + 20), rowH = 46, top = stairs ? 20 : 4, H = top + rowH * 2 + 24;
       const x = (t) => 10 + (t - t0) * pps;
       const svg = sv('svg', { width, height: H, viewBox: '0 0 ' + width + ' ' + H, class: fresh && !still ? 'reveal' : '', role: 'group', 'aria-label': 'Foot contact timeline' });
       const step = pps >= 70 ? 1 : pps >= 38 ? 2 : pps >= 15 ? 5 : 10;
       for (let s = Math.ceil(t0 / step) * step; s <= t1; s += step) {
         svg.append(sv('line', { x1: x(s), x2: x(s), y1: top + 14, y2: H - 20, class: 'grid' }), sv('text', { x: x(s), y: H - 5, 'text-anchor': 'middle', text: s + ' s' }));
       }
+      // On stairs each group of bars is one flight: say which way it went.
+      if (stairs) for (const p of f.passes) svg.append(sv('text', { x: (x(p.t0) + x(p.t1)) / 2, y: 12, 'text-anchor': 'middle', class: 'lab', text: p.way === 'up' ? 'going up' : 'coming down' }));
       rows.forEach((row, ri) => {
         const y0 = top + ri * rowH, by = y0 + 22;
         svg.append(sv('text', { x: 10, y: y0 + 13, class: 'lab', text: row.name }));
@@ -247,8 +278,8 @@ function footfallChart(r, L) {
           const bx = x(b.t0), bw = Math.max(3, x(b.t1) - bx), n = Math.min(26, all.findIndex((q) => q.b === b));
           svg.append(sv('rect', { x: bx, y: by, width: bw, height: 14, rx: 4, fill: row.color, class: 'stance', style: '--n:' + n }));
           const dur = (b.t1 - b.t0).toFixed(2);
-          const hit = sv('rect', { x: bx - 1, y: by - 6, width: bw + 2, height: 26, class: 'hit', tabindex: 0, role: 'img', 'aria-label': row.short + ' foot on the ground for ' + dur + ' seconds, from ' + b.t0.toFixed(2) + ' to ' + b.t1.toFixed(2) });
-          const show = () => tip.show(bx + bw / 2, by - 4, [tipRow(row.color, dur + ' s', 'on the ground'), el('div', { class: 'when', text: row.short + ', ' + b.t0.toFixed(2) + ' to ' + b.t1.toFixed(2) + ' s' })]);
+          const hit = sv('rect', { x: bx - 1, y: by - 6, width: bw + 2, height: 26, class: 'hit', tabindex: 0, role: 'img', 'aria-label': row.short + ' foot ' + where + ' for ' + dur + ' seconds, from ' + b.t0.toFixed(2) + ' to ' + b.t1.toFixed(2) });
+          const show = () => tip.show(bx + bw / 2, by - 4, [tipRow(row.color, dur + ' s', where), el('div', { class: 'when', text: row.short + ', ' + b.t0.toFixed(2) + ' to ' + b.t1.toFixed(2) + ' s' })]);
           hit.addEventListener('pointerenter', show); hit.addEventListener('focus', show);
           hit.addEventListener('pointerleave', tip.hide); hit.addEventListener('blur', tip.hide);
           const jump = () => { Replay.play(false); Replay.seek(b.t0); };
@@ -261,13 +292,13 @@ function footfallChart(r, L) {
       plot.append(svg);
       if (!still) fresh = false;
     },
-    table: () => tableEl([{ text: 'Foot' }, { text: 'Lands (s)', num: true }, { text: 'Lifts (s)', num: true }, { text: 'On the ground (s)', num: true }],
+    table: () => tableEl([{ text: 'Foot' }, { text: 'Lands (s)', num: true }, { text: 'Lifts (s)', num: true }, { text: (stairs ? 'Down' : 'On the ground') + ' (s)', num: true }],
       all.map(({ b, ri }) => [{ color: rows[ri].color, text: rows[ri].short }, b.t0.toFixed(2), b.t1.toFixed(2), (b.t1 - b.t0).toFixed(2)])),
   });
 }
 
 /* ------------------------------------------------------------------ chart: side-to-side differences */
-function differenceChart(rows, L) {
+function differenceChart(rows, L, o) {
   // from, when given, is the pair the percentage is worked out from: the same measure before it was rounded for showing.
   const data = rows.map((r) => Object.assign({ asym: r.from ? E.asymmetry(r.from[0], r.from[1]) : E.asymmetry(r.a, r.b) }, r));
   const maxAbs = Math.max(10, ...data.map((d) => (isNum(d.asym) ? Math.abs(d.asym) : 0)));
@@ -279,8 +310,8 @@ function differenceChart(rows, L) {
     return Math.abs(r.asym).toFixed(0) + '% ' + r.more + ' on the ' + (r.asym > 0 ? L.aLong : L.bLong) + ' side.';
   };
   return chartFigure({
-    title: 'Side-to-side differences',
-    sub: 'How much larger each measure is on one side, as a percentage of the average of the two sides. A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.',
+    title: (o && o.title) || 'Side-to-side differences',
+    sub: 'How much larger each measure is on one side, as a percentage of the average of the two sides. A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.' + ((o && o.more) || ''),
     legend: [{ name: 'Larger on the ' + L.aLong + ' side', color: 'var(--p)' }, { name: 'Larger on the ' + L.bLong + ' side', color: 'var(--i)' }], legendBox: true,
     draw(plot, w, tip) {
       const wide = w >= 640, labelW = wide ? 168 : 0, valW = wide ? 168 : 0;
@@ -332,19 +363,28 @@ function differenceChart(rows, L) {
 function cycleChart(o) {
   const series = o.series.filter((s) => s.curve);
   if (!series.length) return null;
+  // On level ground one cycle is a stride; on stairs it is a step cycle (the same foot from one step to its next).
+  const one = o.one || 'stride', many = o.many || 'strides', axis = o.axis || 'share of the stride, from one landing of the foot to its next', axisShort = o.axisShort || 'share of the stride, landing to landing';
   return chartFigure({
     title: o.title, sub: o.sub,
-    legend: series.map((s) => ({ name: s.name + ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '° (' + s.curve.n + (s.curve.n === 1 ? ' stride' : ' strides') + ')', color: s.color })),
+    legend: series.map((s) => ({ name: s.name + ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '° (' + s.curve.n + ' ' + (s.curve.n === 1 ? one : many) + ')', color: s.color })),
     draw(plot, w, tip) {
       const H = 230, m = { l: 36, r: 14, t: 16, b: 34 };
       let lo = Infinity, hi = -Infinity;
       for (const s of series) for (let k = 0; k <= 100; k++) { lo = Math.min(lo, s.curve.mean[k] - s.curve.sd[k]); hi = Math.max(hi, s.curve.mean[k] + s.curve.sd[k]); }
-      const st = niceStep(hi - lo, 5); lo = lo > -0.3 * st ? 0 : Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st;
+      // o.free: an angle for which zero means nothing in particular (shin to foot). Its axis fits the
+      // curve, but never spans less than 20 degrees, so that a line that hardly moves looks as flat as it is.
+      let st;
+      if (o.free) {
+        if (hi - lo < 20) { const mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10; }
+        st = niceStep(hi - lo, 4); lo = Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st;
+      } else { st = niceStep(hi - lo, 5); lo = lo > -0.3 * st ? 0 : Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st; if ((hi - lo) / st > 12) st = niceStep(hi - lo, 5); }
       const x = (p) => m.l + (w - m.l - m.r) * p / 100, y = (v) => m.t + (H - m.t - m.b) * (1 - (v - lo) / (hi - lo));
       const svg = sv('svg', { width: w, height: H, viewBox: '0 0 ' + w + ' ' + H, role: 'img', 'aria-label': o.title + '. Use the left and right arrow keys to read values.' });
       for (let v = lo; v <= hi + 1e-9; v += st) svg.append(sv('line', { x1: m.l, x2: w - m.r, y1: y(v), y2: y(v), class: Math.abs(v) < 1e-9 ? 'base' : 'grid' }), sv('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end', text: Math.round(v) + '°' }));
       for (const p of [0, 20, 40, 60, 80, 100]) svg.append(sv('text', { x: x(p), y: H - m.b + 16, 'text-anchor': p === 0 ? 'start' : p === 100 ? 'end' : 'middle', text: p + '%' }));
-      svg.append(sv('text', { x: (m.l + w - m.r) / 2, y: H - 3, 'text-anchor': 'middle', text: 'share of the stride, from one landing of the foot to its next' }));
+      const caption = sv('text', { x: (m.l + w - m.r) / 2, y: H - 3, 'text-anchor': 'middle', text: axis });
+      svg.append(caption);
       for (const s of series) {
         const c = s.curve;
         let up = '', down = '';
@@ -361,11 +401,13 @@ function cycleChart(o) {
         const k = clamp(Math.round((px - m.l) / (w - m.l - m.r) * 100), 0, 100);
         cross.setAttribute('x1', x(k)); cross.setAttribute('x2', x(k)); cross.setAttribute('visibility', 'visible');
         series.forEach((s, i) => { dots[i].setAttribute('cx', x(k)); dots[i].setAttribute('cy', y(s.curve.mean[k])); dots[i].setAttribute('visibility', 'visible'); });
-        tip.show(x(k), Math.min(...series.map((s) => y(s.curve.mean[k]))) - 6, [el('div', { class: 'when', text: k + '% of the stride' }), ...series.map((s) => tipRow(s.color, s.curve.mean[k].toFixed(0) + '°', s.name))]);
+        tip.show(x(k), Math.min(...series.map((s) => y(s.curve.mean[k]))) - 6, [el('div', { class: 'when', text: k + '% of the ' + one }), ...series.map((s) => tipRow(s.color, s.curve.mean[k].toFixed(0) + '°', s.name))]);
       });
       plot.append(svg);
+      // On a narrow screen the full caption would run past the edge of the chart; a shorter one takes its place.
+      try { if (caption.getComputedTextLength() / 2 > w - (m.l + w - m.r) / 2) caption.textContent = axisShort; } catch (e) { /* not laid out yet: the full caption stays */ }
     },
-    table: () => tableEl([{ text: 'Share of stride' }, ...series.map((s) => ({ text: s.name, num: true }))], [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((k) => [k + '%', ...series.map((s) => s.curve.mean[k].toFixed(0) + '°')])),
+    table: () => tableEl([{ text: 'Share of the ' + one }, ...series.map((s) => ({ text: s.name, num: true }))], [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((k) => [k + '%', ...series.map((s) => s.curve.mean[k].toFixed(0) + '°')])),
   });
 }
 
@@ -379,7 +421,7 @@ function swayChart(r, L) {
   const say = (v) => Math.abs(v).toFixed(1) + '° ' + (Math.abs(v) < 0.05 ? 'upright' : v > 0 ? up : down);
   return chartFigure({
     title: 'Trunk lean, side to side',
-    sub: 'The angle of the trunk from upright through the walk. Above the line is ' + up + '; below is ' + down + '.',
+    sub: 'The angle of the trunk from upright through the ' + (r.activity === 'stairs' ? 'time on the stairs' : 'walk') + '. Above the line is ' + up + '; below is ' + down + '.',
     draw(plot, w, tip) {
       const H = 210, m = { l: 36, r: 12, t: 14, b: 30 };
       const t0 = tr.t[0], t1 = tr.t[tr.t.length - 1];
@@ -408,6 +450,98 @@ function swayChart(r, L) {
       plot.append(svg);
     },
     table: () => { const rows = []; let next = -1; tr.t.forEach((t, i) => { if (t >= next) { rows.push([t.toFixed(1) + ' s', say(vals[i])]); next = t + 0.5; } }); return tableEl([{ text: 'Time' }, { text: 'Trunk lean' }], rows); },
+  });
+}
+
+/* ------------------------------------------------------------------ chart: the trunk's height on stairs */
+/* The trunk goes up a flight one step at a time. The line shows it; a mark on the bottom edge
+   stands where each step was counted. It is the same reading whether or not the feet were followed. */
+function trunkChart(r) {
+  const tr = r.traces && r.traces.trunk, st = r.stairs;
+  if (!tr || !st || tr.t.length < 10) return null;
+  const legM = r.scale && r.scale.legM, k = legM ? 100 * legM : 100, unit = legM ? 'cm' : '% of leg length';
+  const h = tr.h.map((v) => v * k);
+  const marks = [];
+  for (const [w, word] of [['up', 'up'], ['down', 'down']]) if (st[w] && st[w].rises) for (const t of st[w].rises) marks.push({ t, word });
+  if (!marks.length) return null;
+  const say = (v) => v.toFixed(0) + (legM ? ' cm' : '% of leg length') + ' above its lowest';
+  return chartFigure({
+    title: 'Height of the trunk through the recording',
+    sub: 'The trunk goes up and down a flight one step at a time. Each short mark on the bottom edge is one step counted from it: ' + marks.filter((m) => m.word === 'up').length + ' going up, ' + marks.filter((m) => m.word === 'down').length + ' coming down.' + (legM ? '' : ' Enter the patient’s height for centimetres.'),
+    draw(plot, w, tip) {
+      const H = 222, m = { l: 40, r: 12, t: 26, b: 30 };
+      const t0 = tr.t[0], t1 = tr.t[tr.t.length - 1];
+      let lo = 0, hi = Math.max(...h);
+      const stp = niceStep(hi - lo, 4); hi = Math.ceil(hi / stp) * stp;
+      const x = (t) => m.l + (w - m.l - m.r) * (t - t0) / Math.max(1e-6, t1 - t0), y = (v) => m.t + (H - m.t - m.b) * (1 - (v - lo) / (hi - lo));
+      const svg = sv('svg', { width: w, height: H, viewBox: '0 0 ' + w + ' ' + H, role: 'img', 'aria-label': 'Height of the trunk over time. Use the left and right arrow keys to read values.' });
+      svg.append(sv('text', { x: 0, y: 10, text: unit }));
+      for (let v = lo; v <= hi + 1e-9; v += stp) svg.append(sv('line', { x1: m.l, x2: w - m.r, y1: y(v), y2: y(v), class: v < 1e-9 ? 'base' : 'grid' }), sv('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end', text: String(Math.round(v)) }));
+      const ts = niceStep(t1 - t0, Math.max(2, Math.floor(w / 90)));
+      for (let q = Math.ceil(t0 / ts) * ts; q <= t1; q += ts) svg.append(sv('text', { x: x(q), y: H - m.b + 16, 'text-anchor': 'middle', text: (Math.round(q * 10) / 10) + ' s' }));
+      // The line is broken where the walker was out of view.
+      let d = '';
+      for (let i = 0; i < h.length; i++) d += (i && tr.t[i] - tr.t[i - 1] < 0.35 ? 'L' : 'M') + x(tr.t[i]).toFixed(1) + ',' + y(h[i]).toFixed(1);
+      svg.append(sv('path', { d, fill: 'none', stroke: 'var(--p)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      for (const mk of marks) if (mk.t >= t0 && mk.t <= t1) svg.append(sv('line', { x1: x(mk.t), x2: x(mk.t), y1: H - m.b - 9, y2: H - m.b, stroke: 'var(--ink)', 'stroke-width': 3, 'stroke-linecap': 'round' }));
+      const cross = sv('line', { y1: m.t, y2: H - m.b, class: 'cross', visibility: 'hidden' });
+      const dot = sv('circle', { r: 4.5, fill: 'var(--p)', stroke: 'var(--paper)', 'stroke-width': 2, visibility: 'hidden' });
+      svg.append(cross, dot);
+      crosshair(svg, m.l, w - m.r, (px) => {
+        if (px === null) { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); return tip.hide(); }
+        const tt = t0 + (px - m.l) / (w - m.l - m.r) * (t1 - t0);
+        let q = 0; for (let i = 1; i < tr.t.length; i++) if (Math.abs(tr.t[i] - tt) < Math.abs(tr.t[q] - tt)) q = i;
+        cross.setAttribute('x1', x(tr.t[q])); cross.setAttribute('x2', x(tr.t[q])); cross.setAttribute('visibility', 'visible');
+        dot.setAttribute('cx', x(tr.t[q])); dot.setAttribute('cy', y(h[q])); dot.setAttribute('visibility', 'visible');
+        tip.show(x(tr.t[q]), y(h[q]) - 6, [el('div', { class: 'when', text: tr.t[q].toFixed(1) + ' s' }), el('div', {}, el('b', { text: say(h[q]) }))]);
+      });
+      plot.append(svg);
+    },
+    table: () => tableEl([{ text: 'Step', num: true }, { text: 'Counted at', num: true }, { text: 'Way' }, { text: 'Since the step before', num: true }], marks.map((mk, i) => [String(i + 1), mk.t.toFixed(2) + ' s', mk.word === 'up' ? 'going up' : 'coming down', i && marks[i - 1].word === mk.word ? (mk.t - marks[i - 1].t).toFixed(2) + ' s' : '–'])),
+  });
+}
+
+/* ------------------------------------------------------------------ chart: the pedalling rate through a recording */
+function cadenceChart(r) {
+  const tr = r.traces && r.traces.cadence, c = r.cycling;
+  if (!tr || !c || tr.t.length < 3) return null;
+  const say = (v) => v.toFixed(0) + ' turns a minute';
+  return chartFigure({
+    title: 'Pedalling rate through the recording',
+    sub: 'One point for each turn of the pedals, at the middle of the turn. The broken line is the usual rate, ' + c.cadence.toFixed(0) + ' turns a minute.',
+    draw(plot, w, tip) {
+      const H = 222, m = { l: 36, r: 12, t: 26, b: 30 };
+      const t0 = tr.t[0], t1 = tr.t[tr.t.length - 1];
+      let lo = Math.min(...tr.rate), hi = Math.max(...tr.rate);
+      if (hi - lo < 10) { const mid = (hi + lo) / 2; lo = mid - 5; hi = mid + 5; }
+      const st = niceStep(hi - lo, 4); lo = Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st;
+      const x = (t) => m.l + (w - m.l - m.r) * (t - t0) / Math.max(1e-6, t1 - t0), y = (v) => m.t + (H - m.t - m.b) * (1 - (v - lo) / (hi - lo));
+      const svg = sv('svg', { width: w, height: H, viewBox: '0 0 ' + w + ' ' + H, role: 'img', 'aria-label': 'Pedalling rate over time. Use the left and right arrow keys to read values.' });
+      svg.append(sv('text', { x: 0, y: 10, text: 'turns a minute' }));
+      for (let v = lo; v <= hi + 1e-9; v += st) svg.append(sv('line', { x1: m.l, x2: w - m.r, y1: y(v), y2: y(v), class: 'grid' }), sv('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end', text: String(Math.round(v)) }));
+      const ts = niceStep(t1 - t0, Math.max(2, Math.floor(w / 90)));
+      for (let s = Math.ceil(t0 / ts) * ts; s <= t1; s += ts) svg.append(sv('text', { x: x(s), y: H - m.b + 16, 'text-anchor': 'middle', text: (Math.round(s * 10) / 10) + ' s' }));
+      svg.append(sv('line', { x1: m.l, x2: w - m.r, y1: y(c.cadence), y2: y(c.cadence), class: 'mark' }));
+      // The line is broken where a turn was left out (the pedalling stopped, or the foot was lost).
+      const gap = 1.6 * (60 / c.cadence);
+      let d = '';
+      for (let i = 0; i < tr.t.length; i++) d += (i && tr.t[i] - tr.t[i - 1] < gap ? 'L' : 'M') + x(tr.t[i]).toFixed(1) + ',' + y(tr.rate[i]).toFixed(1);
+      svg.append(sv('path', { d, fill: 'none', stroke: 'var(--p)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      if ((w - m.l - m.r) / tr.t.length >= 9) for (let i = 0; i < tr.t.length; i++) svg.append(sv('circle', { cx: x(tr.t[i]).toFixed(1), cy: y(tr.rate[i]).toFixed(1), r: 2.5, fill: 'var(--p)' }));
+      const cross = sv('line', { y1: m.t, y2: H - m.b, class: 'cross', visibility: 'hidden' });
+      const dot = sv('circle', { r: 4.5, fill: 'var(--p)', stroke: 'var(--paper)', 'stroke-width': 2, visibility: 'hidden' });
+      svg.append(cross, dot);
+      crosshair(svg, m.l, w - m.r, (px) => {
+        if (px === null) { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); return tip.hide(); }
+        const tt = t0 + (px - m.l) / (w - m.l - m.r) * (t1 - t0);
+        let k = 0; for (let i = 1; i < tr.t.length; i++) if (Math.abs(tr.t[i] - tt) < Math.abs(tr.t[k] - tt)) k = i;
+        cross.setAttribute('x1', x(tr.t[k])); cross.setAttribute('x2', x(tr.t[k])); cross.setAttribute('visibility', 'visible');
+        dot.setAttribute('cx', x(tr.t[k])); dot.setAttribute('cy', y(tr.rate[k])); dot.setAttribute('visibility', 'visible');
+        tip.show(x(tr.t[k]), y(tr.rate[k]) - 6, [el('div', { class: 'when', text: 'Turn ' + (k + 1) + ', at ' + tr.t[k].toFixed(1) + ' s' }), el('div', {}, el('b', { text: say(tr.rate[k]) }))]);
+      });
+      plot.append(svg);
+    },
+    table: () => tableEl([{ text: 'Turn', num: true }, { text: 'At', num: true }, { text: 'Rate', num: true }], tr.t.map((t, i) => [String(i + 1), t.toFixed(1) + ' s', say(tr.rate[i])])),
   });
 }
 

@@ -63,7 +63,8 @@ const Store = {
 };
 const S = {
   tab: 'analyze',
-  form: { patient: '', side: 'left', camera: 'auto', heightCm: '', date: todayISO(), note: '' },
+  // activity: what the recording shows ('walk' on level ground, 'stairs', or 'cycle' on a bike that stays in place); stepCm: the height of one step, for stairs.
+  form: { patient: '', side: 'left', camera: 'auto', activity: 'walk', stepCm: '', heightCm: '', date: todayISO(), note: '' },
   source: null,        // { kind: 'video' | 'camera' | 'example', name }
   job: null,           // { cancel() } while tracking
   capture: null,       // { frames, tracks, people, person, W, H, duration }
@@ -74,6 +75,8 @@ const S = {
 };
 
 /* Which limb is "first" (blue) and "second" (orange), and what to call them. */
+/* Stairs read from the trunk alone: the skeleton's legs did not stay on the patient's legs, so nothing was measured from them. */
+function legsUnread() { const r = S.result; return !!(r && r.ok && r.activity === 'stairs' && r.stairs && (r.stairs.up || r.stairs.down) && !r.footfalls); }
 function limbs(side) {
   const s = side || S.form.side;
   if (s === 'left') return { a: 'L', b: 'R', A: 'Prosthetic', B: 'Intact', aLong: 'prosthetic (left)', bLong: 'intact (right)', sided: true };
@@ -406,7 +409,33 @@ const EXAMPLES = {
     sim: { view: 'front', stridesPerPass: 8, fps: 30, noisePx: 1.2, seed: 5, strideTime: 1.22, stance: { L: 0.59, R: 0.66 }, rightOffset: 0.47, leanSide: 4, swaySide: 4.5, pelvisDrop: 3.5, stepWidth: 0.2 },
   },
 };
+EXAMPLES.stairsSide = {
+  label: 'Simulated walker on stairs, filmed from the side',
+  activity: 'stairs', stepCm: '17',
+  sim: { stairs: true, view: 'side', way: 'both', steps: 8, fps: 30, noisePx: 1.2, seed: 7, cycleTime: 1.5, stance: { L: 0.58, R: 0.66 }, offset: 0.46, leanForward: { up: 14, down: 5 } },
+};
+EXAMPLES.stairsFront = {
+  label: 'Simulated walker on stairs, filmed from the foot of the stairs',
+  activity: 'stairs', stepCm: '17',
+  sim: { stairs: true, view: 'back', way: 'both', steps: 8, fps: 30, noisePx: 1.2, seed: 9, cycleTime: 1.5, stance: { L: 0.58, R: 0.66 }, offset: 0.46, leanSide: 4, swaySide: 4.5, pelvisDrop: 4, stepWidth: 0.2, kneeIn: { L: -2, R: 7 } },
+};
+EXAMPLES.cycle = {
+  label: 'Simulated rider on an exercise bike, filmed from the side',
+  activity: 'cycle',
+  // The leg toward the camera is the prosthetic one in the example, with an ankle that does not move.
+  sim: { cycle: true, side: 'L', duration: 24, cadence: 70, cadenceTo: 78, fps: 30, noisePx: 1.2, seed: 7, ankleFixed: 102, kneeAtBottom: 38, lean: 34 },
+};
 function simulateCapture(simOpts) {
+  if (simOpts.cycle) {
+    const cy = Synth.simulateCycling(simOpts);
+    // Something upright stands behind the simulated bike, so the example shows a levelled reading.
+    return { frames: cy.frames, people: null, person: 0, W: cy.width, H: cy.height, duration: cy.frames[cy.frames.length - 1].t, simulated: true, backdrop: cy.scene.lines, cal: { at: null, aspect: cy.width / cy.height, dist: null, up: cy.scene.up } };
+  }
+  if (simOpts.stairs) {
+    const st = Synth.simulateStairs(simOpts);
+    // Something upright stands beside the simulated stairs, so the example shows a levelled reading.
+    return { frames: st.frames, people: null, person: 0, W: st.width, H: st.height, duration: st.frames[st.frames.length - 1].t, simulated: true, backdrop: st.scene.lines, cal: { at: null, aspect: st.width / st.height, dist: null, up: st.scene.up } };
+  }
   const sim = Synth.simulate(simOpts);
   // The simulated room has two floor marks a known distance apart and something upright, so an example shows a calibrated reading.
   const cal = { at: null, aspect: sim.width / sim.height, dist: sim.scene.dist ? Object.assign({ value: sim.scene.dist.m, unit: 'm' }, sim.scene.dist) : null, up: sim.scene.up };
@@ -416,6 +445,8 @@ function simulateCapture(simOpts) {
 /* ------------------------------------------------------------------ from engine output to saved numbers */
 /** The flat set of numbers kept for a session (left/right as measured; limbs are mapped when shown). */
 function summarize(r) {
+  if (r.activity === 'stairs') return summarizeStairs(r);
+  if (r.activity === 'cycle') return summarizeCycle(r);
   const m = {};
   const put = (k, v) => { if (isNum(v)) m[k] = v; };
   if (r.timing) {
@@ -437,6 +468,45 @@ function summarize(r) {
   }
   return m;
 }
+/** The same for a recording on stairs. Going up and coming down are kept apart (keys end in Up / Down, then L / R). */
+function summarizeStairs(r) {
+  const m = {};
+  const put = (k, v) => { if (isNum(v)) m[k] = v; };
+  for (const [w, W] of [['up', 'Up'], ['down', 'Down']]) {
+    const x = r.stairs && r.stairs[w];
+    if (!x) continue;
+    put('stSteps' + W, x.steps); put('stPace' + W, x.pace); put('stCadence' + W, x.cadence); put('stSpeed' + W, x.speedMps); put('stDs' + W, x.doubleSupportPct); put('stLeanFwd' + W, x.trunkLeanForward);
+    for (const s of ['L', 'R']) {
+      put('stStepTime' + W + s, x.stepTime[s]); put('stStance' + W + s, x.stanceTime[s]); put('stSwing' + W + s, x.swingTime[s]);
+      if (x.knee && x.knee[s]) { put('stKneePeak' + W + s, x.knee[s].peak); put('stKneeRange' + W + s, x.knee[s].range); put('stKneeLand' + W + s, x.knee[s].atLanding); }
+      if (x.hip && x.hip[s]) put('stHipRange' + W + s, x.hip[s].range);
+      if (x.balance) put('stKneeIn' + W + s, x.balance.kneeIn[s]);
+    }
+    if (x.balance) {
+      const b = x.balance;
+      put('stLeanSide' + W, b.trunkLeanMean); put('stSway' + W, b.trunkSwayRange); put('stPelvic' + W, b.pelvicTiltRange); put('stWidth' + W, b.stanceWidth); put('stWidthCm' + W, b.stanceWidthCm);
+    }
+  }
+  return m;
+}
+/** The same for a rider on a bike. One recording measures one leg, the one toward the camera: its
+    numbers are kept under that leg (keys end in L or R), and a recording from the other side adds the other leg's. */
+function summarizeCycle(r) {
+  const m = {}, c = r.cycling;
+  const put = (k, v) => { if (isNum(v)) m[k] = v; };
+  if (!c) return m;
+  put('cyCadence', c.cadence); put('cyCadenceLow', c.cadenceLow); put('cyCadenceHigh', c.cadenceHigh); put('cyUneven', c.unevenPct); put('cyTurns', c.turns);
+  put('cyLean', c.trunkLean); put('cyRock', c.trunkRock);
+  const s = c.leg;
+  put('cyKneeTop' + s, c.knee.top); put('cyKneeBottom' + s, c.knee.bottom); put('cyKneeRange' + s, c.knee.range);
+  put('cyHipMost' + s, c.hip.most); put('cyHipLeast' + s, c.hip.least); put('cyHipRange' + s, c.hip.range);
+  put('cyAnkleRange' + s, c.ankle.range);
+  put('cyHipUp' + s, c.pelvis.upDownPct); put('cyHipFore' + s, c.pelvis.foreAftPct); put('cyHipUpCm' + s, c.pelvis.upDownCm); put('cyHipForeCm' + s, c.pelvis.foreAftCm);
+  return m;
+}
+/** Did the analysis measure anything that can be shown and saved? */
+const measured = (r) => !!(r && r.ok && (r.timing || r.balance || (r.stairs && (r.stairs.up || r.stairs.down)) || r.cycling));
+const PATTERN_WORDS = { alternate: 'Alternating', stepTo: 'Step by step', mixed: 'Mixed' };
 function verdict(r) {
   const flags = (r.quality && r.quality.flags) || [];
   if (!r.ok || flags.some((f) => f.level === 'bad')) return 'bad';
@@ -471,6 +541,38 @@ const METRICS = [
   { key: 'pelvicRange', label: 'Pelvic tilt range (front view)', unit: '°', d: 1 },
   { key: 'stanceWidth', label: 'Stance width, relative to leg length (front view)', unit: 'leg lengths', d: 2 },
 ];
+/* The same for stairs, once for going up and once for coming down. */
+for (const [W, way] of [['Up', 'going up'], ['Down', 'coming down']]) {
+  const pre = 'Stairs, ' + way + ': ';
+  METRICS.push(
+    { key: 'stPace' + W, label: pre + 'pace', unit: 'steps/min', d: 0 },
+    { key: 'stSpeed' + W, label: pre + (W === 'Up' ? 'climbing speed' : 'speed of descent') + ' (needs the step height)', unit: 'm/s', d: 2 },
+    { key: 'stStepTime' + W, label: pre + 'step time', unit: 's', d: 2, sided: true },
+    { key: 'stStance' + W, label: pre + 'time on a step', unit: 's', d: 2, sided: true },
+    { key: 'stStepTimeDiff' + W, label: pre + 'step time, difference between the legs', unit: '%', d: 0, calc: legDifference('stStepTime' + W), signed: true },
+    { key: 'stStanceDiff' + W, label: pre + 'time on a step, difference between the legs', unit: '%', d: 0, calc: legDifference('stStance' + W), signed: true },
+    { key: 'stKneePeak' + W, label: pre + 'peak knee bend', unit: '°', d: 0, sided: true },
+    { key: 'stKneeLand' + W, label: pre + 'knee bend at landing', unit: '°', d: 0, sided: true },
+    { key: 'stHipRange' + W, label: pre + 'hip range', unit: '°', d: 0, sided: true },
+    { key: 'stDs' + W, label: pre + 'both feet on the stairs, share of the time', unit: '%', d: 0 },
+    { key: 'stLeanFwd' + W, label: pre + 'trunk forward lean', unit: '°', d: 1, needs: 'level' },
+    { key: 'stLeanSide' + W, label: pre + 'trunk lean to the side (from the foot of the stairs)', unit: '°', d: 1, lean: true, needs: 'level' },
+    { key: 'stSway' + W, label: pre + 'trunk sway range (from the foot of the stairs)', unit: '°', d: 1 },
+    { key: 'stPelvic' + W, label: pre + 'pelvic tilt range (from the foot of the stairs)', unit: '°', d: 1 },
+    { key: 'stKneeIn' + W, label: pre + 'knee inside (+) or outside (−) the hip-to-ankle line', unit: '°', d: 0, sided: true });
+}
+/* And for cycling. One recording measures the leg toward the camera, so a line for each leg fills in as both sides are filmed. */
+METRICS.push(
+  { key: 'cyCadence', label: 'Cycling: pedalling rate', unit: 'turns/min', d: 0 },
+  { key: 'cyUneven', label: 'Cycling: change in the time of a turn, from one turn to the next', unit: '%', d: 1 },
+  { key: 'cyKneeTop', label: 'Cycling: knee bend at its most (top of the stroke)', unit: '°', d: 0, sided: true },
+  { key: 'cyKneeBottom', label: 'Cycling: knee bend at its least (bottom of the stroke)', unit: '°', d: 0, sided: true },
+  { key: 'cyKneeRange', label: 'Cycling: knee bend range', unit: '°', d: 0, sided: true },
+  { key: 'cyHipRange', label: 'Cycling: hip range', unit: '°', d: 0, sided: true },
+  { key: 'cyAnkleRange', label: 'Cycling: ankle movement', unit: '°', d: 0, sided: true },
+  { key: 'cyHipUp', label: 'Cycling: hip up and down on the saddle, relative to leg length', unit: '%', d: 1, sided: true },
+  { key: 'cyLean', label: 'Cycling: trunk forward lean', unit: '°', d: 1, needs: 'level' },
+  { key: 'cyRock', label: 'Cycling: trunk rocking', unit: '°', d: 1 });
 /** Values of a metric for one saved session: [first limb, second limb] or [value]. */
 function metricValues(metric, session) {
   const m = session.m || {};
