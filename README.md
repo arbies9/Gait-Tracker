@@ -5,6 +5,9 @@ measures a patient's walk from a video file, from a camera connected to the comp
 phone used as a wireless camera, and it keeps each patient's sessions so that changes between
 visits can be followed.
 
+Besides walking on the level it measures going up and down stairs, and pedalling on an exercise
+bike. See [Stairs and cycling](#stairs-and-cycling) below.
+
 Gait Tracker is a tool and can make mistakes. It is not a medical device, and it has not been
 validated against a gait laboratory. Check its numbers against the video and your own judgement
 before relying on them. The page says so on every screen, and so does every file it saves.
@@ -58,6 +61,31 @@ read the results there.
 The first time a walk is measured, the page downloads its body-tracking software (MediaPipe Pose
 Landmarker) from public servers. The video is analysed in the browser and is not uploaded. The
 Filming guide and the Privacy section inside the page say more.
+
+## Stairs and cycling
+
+Under **What is measured**, choose **Walking on the level**, **Stairs** or **Cycling** before
+choosing the video or recording. The page's Filming guide says how to film each.
+
+**Stairs.** Going up and coming down are measured apart. From the side: the number of steps, the
+pace in steps a minute, the stepping pattern (one foot to a step, or both feet to every step and
+which leg leads), how long each foot stands on a step, knee and hip bend, and trunk lean. From the
+foot of the stairs: the steps and the balance (trunk sway, pelvic tilt, the width between the
+feet). Enter the height of one step to get the climbing speed.
+
+The steps are counted twice: from the feet, and from the way the trunk rises one step at a time.
+Nothing may stand between the camera and the legs. Through a railing, even one that can be seen
+through, the tracking model does not keep the skeleton's legs on the patient's legs. The page then
+gives the steps and the pace from the trunk alone, gives nothing for either leg, and says so.
+
+**Cycling.** On an exercise bike filmed from the side: the pedalling rate and how even it is, the
+knee, hip and ankle through a turn of the pedals, and trunk lean. One recording measures the leg
+toward the camera, so film from each side to have both legs.
+
+Both have been checked on simulated figures with known answers and on one real recording each. On
+the real stairs recording the number of steps and the pace matched a count made by hand. Timing
+for each foot on stairs, and the joint angles on stairs and on the bike, have not been compared
+with another measurement.
 
 ## Calibrating the camera
 
@@ -131,7 +159,10 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 | File | Holds |
 |---|---|
 | `src/engine.js` | The gait analysis: foot contacts, timing, step length, joint angles, balance, and the calibration arithmetic |
+| `src/engine-stairs.js` | Stairs: the steps each way, from the feet and from the rise of the trunk; the stepping pattern, timing and joint angles |
+| `src/engine-cycle.js` | Cycling: the turns of the pedals, the pedalling rate, and the joints through a turn |
 | `src/synth.js` | A simulated walker, for the built-in examples and the tests |
+| `src/synth-stairs.js`, `src/synth-cycle.js` | A simulated walker on stairs and a simulated rider on an exercise bike |
 | `src/app-a.js` | Helpers, saved sessions, the pose model, reading a video frame by frame |
 | `src/app-b.js` | The skeleton drawn over the video, and the charts |
 | `src/wire.js` | The pairing services a phone and the computer find each other through, and the sealing of what they pass |
@@ -149,12 +180,18 @@ That writes `index.html`, and the same page as `dist/gait-tracker.html` for the 
 ## Tests
 
 `test/` holds the checks used while the tool was built: the analysis and the calibration on
-simulated walkers with known answers, the page in a headless browser, the phone link between two
+simulated walkers, stair climbers and riders with known answers, the page in a headless browser, the phone link between two
 browser windows, the saved videos, and the Excel files.
 
 The analysis checks run anywhere that has Node:
 
     node test/engine.test.cjs
+    node test/stairs.test.cjs
+    node test/cycle.test.cjs
+
+The last two also check one real recording each when its tracked joints are at hand in
+`test/data/`. Those files are not kept in this repository, and the checks that need them are
+skipped without them.
 
 So does the check of the real pairing services, given Node 22 and the internet. The
 **Pairing services** workflow runs it on one of GitHub's machines:

@@ -168,6 +168,24 @@ async function pageTest() {
     await wait(() => { const x = document.querySelector('#excel'); return x && !x.disabled && x.textContent === 'Download as Excel'; }, 60000, 'the Excel file to be saved');
     return Math.round(b.size / 1024) + ' KB';
   });
+  await step('simulated stairs are measured, going up and coming down', async () => {
+    click('Stairs example');
+    await wait(() => { const r = G().state.result; return r && r.ok && r.activity === 'stairs' && document.querySelector('#results .tiles'); }, 30000, 'the results on the stairs');
+    const st = G().state.result.stairs;
+    // Eight steps each way in the example, counted from the feet and, apart from them, from the rise of the trunk.
+    if (!st.up || !st.down || st.up.steps !== 8 || st.down.steps !== 8 || st.up.trunkSteps !== 8 || st.down.trunkSteps !== 8) throw new Error('steps up ' + (st.up && st.up.steps) + ' (trunk ' + (st.up && st.up.trunkSteps) + '), down ' + (st.down && st.down.steps) + ' (trunk ' + (st.down && st.down.trunkSteps) + ')');
+    return st.up.steps + ' steps up at ' + st.up.pace + ' a minute, ' + st.down.steps + ' down at ' + st.down.pace + ' a minute; the trunk gives the same count';
+  });
+  await step('a simulated ride on an exercise bike is measured', async () => {
+    click('Cycling example');
+    await wait(() => { const r = G().state.result; return r && r.ok && r.activity === 'cycle' && document.querySelector('#results .tiles'); }, 30000, 'the cycling results');
+    const c = G().state.result.cycling;
+    if (!c || !(c.cadence > 60 && c.cadence < 90) || !(c.turns >= 20) || !(c.knee.top - c.knee.bottom > 40)) throw new Error(JSON.stringify(c && { cadence: c.cadence, turns: c.turns, knee: c.knee }));
+    // The steps that follow record a walk: the form goes back to walking.
+    document.querySelector('label[for="act-walk"]').click(); await sleep(200);
+    if (!document.querySelector('#act-walk').checked) throw new Error('the form did not go back to walking');
+    return c.turns + ' turns of the pedals at ' + c.cadence + ' a minute, knee bend ' + c.knee.bottom + '° to ' + c.knee.top + '°';
+  });
   await step('the tracking engine starts from inside the app', async () => { await G().pose.ensure(() => {}); const d = await G().pose.people(1); return 'running on the ' + (d === 'GPU' ? 'graphics chip' : 'processor'); });
   await step('the camera opens and its frames are analysed', async () => {
     click('Live camera');

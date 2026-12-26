@@ -9,6 +9,7 @@ node_modules/
 # Test output, the Office schema files, and scratch scripts from early development
 test/shots/
 test/data/
+test/out/
 test/xsd/
 test/scratch/
 __pycache__/
