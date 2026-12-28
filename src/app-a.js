@@ -71,7 +71,7 @@ const S = {
   result: null,        // engine output for the chosen person
   savedId: null,
   data: Store.read(),
-  history: { patient: '', metric: 'cadence', from: '', to: '' },
+  history: { patient: '', metric: 'cadence', from: '', to: '', pair: '' },
 };
 
 /* Which limb is "first" (blue) and "second" (orange), and what to call them. */
@@ -359,7 +359,7 @@ async function trackVideo(video, opt) {
     }
     await Pose.tune(video, 4);
     if (most > 1) {
-      say('More than one person is in view. Working out who is walking');
+      say('More than one person is in view. Working out who is ' + (S.form.activity === 'cycle' ? 'riding' : 'walking'));
       Pose.newPass();
       const skim = await stepThrough(video, { step: 0.25, signal, each: (t) => find(null, t), onProgress: (f) => opt.progress(0.05 + 0.25 * f) });
       if (signal.aborted) return null;
@@ -368,7 +368,7 @@ async function trackVideo(video, opt) {
     }
   }
   const who = people ? people[clamp(opt.person || 0, 0, people.length - 1)] : null;
-  say(people ? 'Tracking person ' + ((opt.person || 0) + 1) + ' of ' + people.length : 'Tracking the walker');
+  say(people ? 'Tracking person ' + ((opt.person || 0) + 1) + ' of ' + people.length : S.form.activity === 'cycle' ? 'Tracking the rider' : 'Tracking the walker');
   await Pose.people(1);
   Pose.newPass();
   // Playing the video is the quick way to read it, but a device that cannot keep up even at
