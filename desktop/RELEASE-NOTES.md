@@ -2,6 +2,16 @@ Gait Tracker as a desktop app for Windows and Mac. It is the same tool as the we
 
 **Gait Tracker is a tool and can make mistakes. Check its numbers against the video and your own judgement before relying on them. It is not a medical device.**
 
+## New in 0.3.1
+
+**Both legs on the bike.** A ride measures the leg toward the camera, so the two legs of one visit come from two rides, one filmed from each side. When both are saved under the same patient code and date, the History page now lays them side by side: how many degrees the knee, hip and ankle differ, and each joint's curve through a turn of the pedals with the two legs drawn over one another. It says so when the two rides were at different pedalling rates, because part of a difference between the legs can then come from the rides and not from the legs. After a ride is saved, the page says that the other side is still to film, or offers the comparison. The History's Excel file carries the same section, and a sheet with the numbers behind it.
+
+Cycling has now been checked on a second real recording, filmed from the other side of the bike. As on the first, the turns it counted matched a count made from the picture alone. The joint angles have still not been compared with another measurement.
+
+Fixed: making an Excel file could take a minute or more when the browser had no idle moment, for instance just after scrolling. It now takes about a second.
+
+Also: while a ride is read from a video, the page says it is tracking the rider, not the walker.
+
 ## New in 0.3.0
 
 Two more things can be measured besides walking on the level. Choose **Stairs** or **Cycling** under "What is measured" before choosing the video or recording.
