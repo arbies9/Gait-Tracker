@@ -632,7 +632,7 @@ body.phone-cam .notice { display: none; }
       <div>
         <ol class="steps">
           <li>Stand the camera beside the bike and square to it, at about the height of the saddle and two to three metres away. Hold the phone upright (portrait). The whole rider has to be in the picture, from the head down to the foot at the bottom of the pedal's circle.</li>
-          <li>Only the leg toward the camera is measured. The other leg is hidden behind the bike for most of every turn. Film once from each side of the bike to measure both legs.</li>
+          <li>Only the leg toward the camera is measured. The other leg is hidden behind the bike for most of every turn. Film once from each side of the bike to measure both legs, at the same resistance and about the same rate. Save both rides under the same patient code and date, and the History page lays the two legs side by side.</li>
           <li>Record 20 seconds or more of steady pedalling. Start recording once the patient is pedalling at the rate they can keep up.</li>
           <li>Keep the saddle height, the resistance and the foot's place on the pedal the same from visit to visit, and write them in the note. The knee and hip angles change with the saddle height, and the rate with the resistance.</li>
           <li>Shorts, and a shoe that shows where the foot points, make the knee and ankle easier to follow. Nothing should stand between the camera and the leg: move a water bottle, a towel or a side table out of the way.</li>
@@ -640,7 +640,7 @@ body.phone-cam .notice { display: none; }
         </ol>
       </div>
     </div>
-    <p class="callout"><strong>The angles are the ones the picture shows from the side.</strong> With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The turns counted on one real recording matched a separate count made without the tracking model, but the angles have not been checked against a motion laboratory, and not on prosthetic limbs. Compare a patient with their own earlier recordings on the same bike.</p>
+    <p class="callout"><strong>The angles are the ones the picture shows from the side.</strong> With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The turns counted on two real recordings, one from each side of the bike, matched a separate count made without the tracking model, but the angles have not been checked against a motion laboratory, and not on prosthetic limbs. Compare a patient with their own earlier recordings on the same bike.</p>
   </section>
 
   <section class="section">
@@ -798,7 +798,7 @@ body.phone-cam .notice { display: none; }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
 
   // MediaPipe pose landmark indices.
   const LM = {
@@ -4076,7 +4076,7 @@ const S = {
   result: null,        // engine output for the chosen person
   savedId: null,
   data: Store.read(),
-  history: { patient: '', metric: 'cadence', from: '', to: '' },
+  history: { patient: '', metric: 'cadence', from: '', to: '', pair: '' },
 };
 
 /* Which limb is "first" (blue) and "second" (orange), and what to call them. */
@@ -4364,7 +4364,7 @@ async function trackVideo(video, opt) {
     }
     await Pose.tune(video, 4);
     if (most > 1) {
-      say('More than one person is in view. Working out who is walking');
+      say('More than one person is in view. Working out who is ' + (S.form.activity === 'cycle' ? 'riding' : 'walking'));
       Pose.newPass();
       const skim = await stepThrough(video, { step: 0.25, signal, each: (t) => find(null, t), onProgress: (f) => opt.progress(0.05 + 0.25 * f) });
       if (signal.aborted) return null;
@@ -4373,7 +4373,7 @@ async function trackVideo(video, opt) {
     }
   }
   const who = people ? people[clamp(opt.person || 0, 0, people.length - 1)] : null;
-  say(people ? 'Tracking person ' + ((opt.person || 0) + 1) + ' of ' + people.length : 'Tracking the walker');
+  say(people ? 'Tracking person ' + ((opt.person || 0) + 1) + ' of ' + people.length : S.form.activity === 'cycle' ? 'Tracking the rider' : 'Tracking the walker');
   await Pose.people(1);
   Pose.newPass();
   // Playing the video is the quick way to read it, but a device that cannot keep up even at
@@ -4888,19 +4888,23 @@ function footfallChart(r, L) {
 
 /* ------------------------------------------------------------------ chart: side-to-side differences */
 function differenceChart(rows, L, o) {
+  // o.degrees: the measures are angles, and the difference is given in degrees, as shown: first side minus second.
+  // A percentage of the average says little for an angle, and nothing sensible when one side hardly moves.
+  const deg = !!(o && o.degrees), sign = deg ? '°' : '%';
+  const shown = (r, v) => +v.toFixed(r.d);
   // from, when given, is the pair the percentage is worked out from: the same measure before it was rounded for showing.
-  const data = rows.map((r) => Object.assign({ asym: r.from ? E.asymmetry(r.from[0], r.from[1]) : E.asymmetry(r.a, r.b) }, r));
+  const data = rows.map((r) => Object.assign({ asym: deg ? (isNum(r.a) && isNum(r.b) ? shown(r, r.a) - shown(r, r.b) : null) : r.from ? E.asymmetry(r.from[0], r.from[1]) : E.asymmetry(r.a, r.b) }, r));
   const maxAbs = Math.max(10, ...data.map((d) => (isNum(d.asym) ? Math.abs(d.asym) : 0)));
-  const D = Math.min(200, Math.ceil(maxAbs / 10) * 10);
+  const D = deg ? Math.ceil(maxAbs / 10) * 10 : Math.min(200, Math.ceil(maxAbs / 10) * 10);
   const val = (r, v) => (isNum(v) ? v.toFixed(r.d) + (r.unit === '°' ? '°' : ' ' + r.unit) : 'not measured');
   const words = (r) => {
     if (!isNum(r.asym)) return 'Could not be compared.';
     if (Math.abs(r.asym) < 0.5) return 'The same on both sides.';
-    return Math.abs(r.asym).toFixed(0) + '% ' + r.more + ' on the ' + (r.asym > 0 ? L.aLong : L.bLong) + ' side.';
+    return Math.abs(r.asym).toFixed(0) + sign + ' ' + r.more + ' on the ' + (r.asym > 0 ? L.aLong : L.bLong) + ' side.';
   };
   return chartFigure({
     title: (o && o.title) || 'Side-to-side differences',
-    sub: 'How much larger each measure is on one side, as a percentage of the average of the two sides. A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.' + ((o && o.more) || ''),
+    sub: (deg ? 'How many degrees larger each measure is on one side.' : 'How much larger each measure is on one side, as a percentage of the average of the two sides.') + ' A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.' + ((o && o.more) || ''),
     legend: [{ name: 'Larger on the ' + L.aLong + ' side', color: 'var(--p)' }, { name: 'Larger on the ' + L.bLong + ' side', color: 'var(--i)' }], legendBox: true,
     draw(plot, w, tip) {
       const wide = w >= 640, labelW = wide ? 168 : 0, valW = wide ? 168 : 0;
@@ -4908,7 +4912,7 @@ function differenceChart(rows, L, o) {
       const rowH = wide ? 34 : 56, top = 8, H = top + rowH * data.length + 26;
       const svg = sv('svg', { width: w, height: H, viewBox: '0 0 ' + w + ' ' + H, role: 'group', 'aria-label': 'Side-to-side differences' });
       const px = (v) => cx + (v / D) * half;
-      for (const g of [-D, -D / 2, D / 2, D]) svg.append(sv('text', { x: px(g), y: H - 6, 'text-anchor': 'middle', text: Math.abs(g) + '%' }));
+      for (const g of [-D, -D / 2, D / 2, D]) svg.append(sv('text', { x: px(g), y: H - 6, 'text-anchor': 'middle', text: Math.abs(g) + sign }));
       svg.append(sv('text', { x: cx, y: H - 6, 'text-anchor': 'middle', text: 'equal' }));
       // Wide: rules run the full height. Narrow: each row has a text line above its bar, so the
       // rules are drawn only behind the bars and never cross the text.
@@ -4932,7 +4936,7 @@ function differenceChart(rows, L, o) {
               : 'M' + cx + ',' + by + 'H' + (tipX + rr) + 'a' + rr + ',' + rr + ' 0 0 0 ' + (-rr) + ',' + rr + 'V' + (by + bh - rr) + 'a' + rr + ',' + rr + ' 0 0 0 ' + rr + ',' + rr + 'H' + cx + 'Z';
             svg.append(sv('path', { d, fill: dir > 0 ? 'var(--p)' : 'var(--i)' }));
           }
-          svg.append(sv('text', { x: tipX + dir * 6, y: by + 10.5, class: 'val', 'text-anchor': dir > 0 ? 'start' : 'end', text: (r.asym > 0 ? '+' : r.asym < 0 ? '−' : '') + Math.abs(r.asym).toFixed(0) + '%' }));
+          svg.append(sv('text', { x: tipX + dir * 6, y: by + 10.5, class: 'val', 'text-anchor': dir > 0 ? 'start' : 'end', text: (r.asym > 0 ? '+' : r.asym < 0 ? '−' : '') + Math.abs(r.asym).toFixed(0) + sign }));
         } else {
           svg.append(sv('text', { x: cx + 8, y: by + 10.5, text: 'not measured' }));
         }
@@ -4956,7 +4960,9 @@ function cycleChart(o) {
   const one = o.one || 'stride', many = o.many || 'strides', axis = o.axis || 'share of the stride, from one landing of the foot to its next', axisShort = o.axisShort || 'share of the stride, landing to landing';
   return chartFigure({
     title: o.title, sub: o.sub,
-    legend: series.map((s) => ({ name: s.name + ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '° (' + s.curve.n + ' ' + (s.curve.n === 1 ? one : many) + ')', color: s.color })),
+    // o.plain: the name and the count alone. Where the peak and the lowest are listed beside the chart, worked out turn by turn,
+    // the peak of the average curve would sit next to them a degree off and read as a mistake.
+    legend: series.map((s) => ({ name: s.name + (o.plain ? '' : ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '°') + ' (' + s.curve.n + ' ' + (s.curve.n === 1 ? one : many) + ')', color: s.color })),
     draw(plot, w, tip) {
       const H = 230, m = { l: 36, r: 14, t: 16, b: 34 };
       let lo = Infinity, hi = -Infinity;
@@ -6372,6 +6378,72 @@ function sparkline(series, from, to, absolute) {
   return box;
 }
 
+/* ------------------------------------------------------------------ both legs on the bike */
+/* A ride measures the leg toward the camera, so the two legs of one visit come from two rides, one
+   filmed from each side. This lays them side by side. */
+
+/** The visits at which this patient was filmed on the bike from each side, newest first. For each
+    leg the newest ride of that day is taken, leaving out one whose tracking was poor when the day has a better one. */
+function bikePairs(mine) {
+  const days = new Map();
+  for (const s of mine) {
+    const leg = activityOf(s) === 'cycle' && s.cycle ? s.cycle.leg : null;
+    if (leg !== 'L' && leg !== 'R') continue;
+    if (!days.has(s.date)) days.set(s.date, {});
+    const day = days.get(s.date), had = day[leg], poor = (x) => !!(x.q && x.q.level === 'bad');
+    if (!had || (poor(had) && !poor(s)) || (poor(had) === poor(s) && String(s.savedAt) >= String(had.savedAt))) day[leg] = s;
+  }
+  return [...days.keys()].sort().reverse().filter((d) => days.get(d).L && days.get(d).R).map((date) => ({ date, L: days.get(date).L, R: days.get(date).R }));
+}
+/** One pair of rides read for showing: which is the first limb's, the measures of each, and the curves. */
+function bikeSides(pair) {
+  const later = String(pair.L.savedAt) > String(pair.R.savedAt) ? pair.L : pair.R, L = limbs(later.side);
+  const A = pair[L.a], B = pair[L.b];
+  const of = (s, key) => { const v = (s.m || {})[key + s.cycle.leg]; return isNum(v) ? v : null; };
+  const rate = (s) => { const v = (s.m || {}).cyCadence; return isNum(v) ? v : null; };
+  const flat = new Array(101).fill(0);
+  // A curve saved in whole degrees (as version 0.3.0 did) is evened out over five points round the turn, so that it does not draw as steps.
+  const even = (c) => (c.every((v) => v === Math.round(v)) ? c.map((_, k) => { let sum = 0; for (let j = -2; j <= 2; j++) sum += c[((k + j) % 100 + 100) % 100]; return sum / 5; }) : c);
+  const curve = (s, joint) => { const c = (s.curves || {})[joint + 'Cy' + s.cycle.leg]; return Array.isArray(c) && c.length === 101 && c.every(isNum) ? { mean: even(c), sd: flat, n: (s.cycle && s.cycle.turns) || 1 } : null; };
+  const measures = [
+    ['cyKneeTop', 'Knee bend at its most'], ['cyKneeBottom', 'Knee bend at its least'], ['cyKneeRange', 'Knee bend range'],
+    ['cyHipRange', 'Hip range'], ['cyAnkleRange', 'Ankle movement'],
+  ].map(([key, label]) => ({ key, label, unit: '°', d: 0, a: of(A, key), b: of(B, key), more: 'larger' })).filter((r) => isNum(r.a) && isNum(r.b));
+  const ra = rate(A), rb = rate(B);
+  // Rates more than a tenth apart: the rides were not alike, and the joints move differently at different rates.
+  const unlike = isNum(ra) && isNum(rb) && Math.abs(ra - rb) > 0.1 * (ra + rb) / 2;
+  return { date: pair.date, L, A, B, ra, rb, unlike, measures, of, curve };
+}
+function bikeSidesSection(mine) {
+  const pairs = bikePairs(mine);
+  if (!pairs.length) return null;
+  const x = bikeSides(pairs.find((p) => p.date === S.history.pair) || pairs[0]), L = x.L;
+  const wrap = el('section', { class: 'section', id: 'h-sides', 'aria-labelledby': 'h-sides-title' }, el('h2', { id: 'h-sides-title', text: 'Both legs on the bike' }));
+  if (pairs.length > 1) {
+    wrap.append(el('div', { class: 'toolbar' }, el('div', { class: 'field' }, el('label', { for: 'h-pair', text: 'Visit' }),
+      el('select', { id: 'h-pair', on: { change: (e) => { S.history.pair = e.target.value; renderHistory(); const again = $('#h-sides'); if (again) again.scrollIntoView({ block: 'start' }); } } },
+        pairs.map((p) => el('option', { value: p.date, selected: p.date === x.date, text: niceDate(p.date, true) }))))));
+  }
+  const turns = (v) => (isNum(v) ? v.toFixed(0) : '–');
+  wrap.append(el('p', { class: 'lede', text: 'On ' + niceDate(x.date, true) + ' this patient was filmed on the bike from each side. Each leg comes from its own ride: the ' + L.aLong + ' leg at ' + turns(x.ra) + ' turns a minute, the ' + L.bLong + ' leg at ' + turns(x.rb) + '.' }));
+  if (x.unlike) {
+    wrap.append(el('p', { class: 'callout' }, el('strong', { text: 'The two rides were at different rates: ' + turns(x.ra) + ' and ' + turns(x.rb) + ' turns a minute.' }),
+      ' How far the joints move changes with the rate and the resistance, so part of a difference between the legs can come from the rides and not from the legs. To compare the legs fairly, ride at the same resistance and about the same rate for both.'));
+  }
+  if (x.measures.length) wrap.append(differenceChart(x.measures, L, { title: 'Side-to-side differences on the bike', degrees: true, more: ' Each side comes from its own ride.' }));
+  const cyc = { one: 'turn', many: 'turns', axis: 'share of one turn of the pedals, from the foot’s highest point round to the next', axisShort: 'share of one turn, top to top' };
+  const series = (joint) => [{ name: L.A + ' leg', color: 'var(--p)', curve: x.curve(x.A, joint) }, { name: L.B + ' leg', color: 'var(--i)', curve: x.curve(x.B, joint) }];
+  for (const [joint, title, sub, free] of [
+    ['knee', 'Knee bend, both legs', '0° is a straight knee. Each line is the average of that leg’s ride.', false],
+    ['hip', 'Hip bend, both legs', 'The angle between thigh and trunk: 0° is the thigh in line with the trunk. Each line is the average of that leg’s ride.', false],
+    ['ankle', 'Ankle, both legs', 'The angle between shin and foot. This is the roughest of the three: it rests on where the tracking puts the toes, which a shoe hides.', true]]) {
+    const s = series(joint);
+    if (s[0].curve && s[1].curve) wrap.append(cycleChart(Object.assign({ title, sub, series: s, free, plain: true }, cyc)));
+  }
+  wrap.append(el('p', { class: 'note', style: 'margin-top:14px', text: 'Each side is measured in its own recording, with the camera on that side, so this sets two rides next to each other and not two legs in the same turn of the pedals. Treat a difference smaller than about 5 degrees as within what the video can show.' }));
+  return wrap;
+}
+
 /* Gait Tracker app: a small writer for Excel workbooks (.xlsx).
    Cells with fonts, fills, borders and number formats; merged cells; pictures; formulas that carry
    their worked-out value. Nothing in this part knows about gait. */
@@ -6641,8 +6713,19 @@ function walkStem() {
 
 /* ------------------------------------------------------------------ pictures for the workbook */
 const SVG_LOOK = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-family', 'font-size', 'font-weight'];
+/* The picture is made at once, with toDataURL. toBlob hands the work to the browser's idle time, and a browser
+   that finds none (while the page scrolls, or just after a press) waits about a second for each picture: a
+   history workbook of sixty charts then took a minute where it takes one second. */
 function canvasPng(c) {
-  return new Promise((resolve, reject) => c.toBlob((b) => { if (!b) return reject(new Error('picture')); b.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject); }, 'image/png'));
+  return new Promise((resolve, reject) => {
+    try {
+      const url = c.toDataURL('image/png'), at = url.indexOf(',');
+      if (at < 0 || !/^data:image\/png/.test(url)) return reject(new Error('picture'));
+      const bin = atob(url.slice(at + 1)), out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      resolve(out);
+    } catch (e) { reject(e); }
+  });
 }
 /** Any drawing from the page (an svg element inside .for-file) as a PNG twice as fine as the screen.
     pad: room added at the sides, for labels the page lets run past the edge of a chart. */
@@ -7335,6 +7418,52 @@ function sessionsSheet(wb, list) {
   sh.row(list.length + 3, ['Camera off level: read from an upright marked in the picture (and then corrected for), or from a phone’s own sensor. Sessions saved before calibration was added show None.'], SMALL);
   sh.row(list.length + 4, [NOTICE], SMALL);
 }
+/** The two legs of one visit on the bike, as numbers: each measure for each leg with the difference worked out by a formula, and the curves the charts draw. */
+function bikeSidesSheet(wb, mine) {
+  const pairs = bikePairs(mine);
+  if (!pairs.length) return null;
+  const x = bikeSides(pairs.find((p) => p.date === S.history.pair) || pairs[0]), L = x.L, title = 'Both legs on the bike';
+  const named = (leg, word) => word + ' leg' + (L.sided ? ' (' + (leg === 'L' ? 'left' : 'right') + ')' : '');
+  const nameA = named(L.a, L.A), nameB = named(L.b, L.B);
+  const sh = wb.sheet(title, {});
+  sh.width(0, 0, 250).width(1, 6, 132);
+  sh.row(0, ['Measure', nameA, nameB, 'Difference: ' + nameA.toLowerCase() + ' minus ' + nameB.toLowerCase(), 'Unit'], HEAD).height(0, 56);
+  const whole = (s, key) => { const v = (s.m || {})[key]; return isNum(v) ? v : null; };
+  const rows = [
+    ['Pedalling rate of the ride', x.ra, x.rb, 'turns/min', '0.0'],
+    ['Whole turns of the pedals measured', (x.A.cycle || {}).turns, (x.B.cycle || {}).turns, 'turns', '0'],
+    ['Knee bend at its most', x.of(x.A, 'cyKneeTop'), x.of(x.B, 'cyKneeTop'), '°', '0.0'],
+    ['Knee bend at its least', x.of(x.A, 'cyKneeBottom'), x.of(x.B, 'cyKneeBottom'), '°', '0.0'],
+    ['Knee bend range', x.of(x.A, 'cyKneeRange'), x.of(x.B, 'cyKneeRange'), '°', '0.0'],
+    ['Hip bend at its most', x.of(x.A, 'cyHipMost'), x.of(x.B, 'cyHipMost'), '°', '0.0'],
+    ['Hip bend at its least', x.of(x.A, 'cyHipLeast'), x.of(x.B, 'cyHipLeast'), '°', '0.0'],
+    ['Hip range', x.of(x.A, 'cyHipRange'), x.of(x.B, 'cyHipRange'), '°', '0.0'],
+    ['Ankle movement', x.of(x.A, 'cyAnkleRange'), x.of(x.B, 'cyAnkleRange'), '°', '0.0'],
+    ['Trunk forward lean during the ride', whole(x.A, 'cyLean'), whole(x.B, 'cyLean'), '°', '0.0'],
+  ];
+  rows.forEach(([label, a, b, unit, fmt], i) => {
+    const R = i + 2, N = { fmt, h: 'right' };
+    // How many turns a recording held says how long it ran, not how the legs differ: that row gets no difference.
+    sh.row(i + 1, [label, isNum(a) ? a : null, isNum(b) ? b : null, isNum(a) && isNum(b) && unit !== 'turns' ? { f: 'B' + R + '-C' + R, v: a - b } : null, unit], [null, N, N, N, null]);
+  });
+  let r = rows.length + 1;
+  sh.row(r, ['Footage file', x.A.video || '', x.B.video || ''], [null, { color: FILE.ink2 }, { color: FILE.ink2 }]);
+  r += 2;
+  sh.row(r, ['Each leg comes from its own ride on ' + niceDate(x.date, true) + ', filmed from that leg’s side of the bike. The difference sets two rides next to each other, not two legs in the same turn of the pedals.' + (x.unlike ? ' The two rides were at different pedalling rates, so part of a difference between the legs can come from the rides and not from the legs.' : '') + ' Treat a difference smaller than about 5 degrees as within what the video can show.'], SMALL);
+  r += 2;
+  // The curves as the charts draw them.
+  const joints = [['knee', 'Knee bend'], ['hip', 'Hip bend'], ['ankle', 'Ankle, shin to foot']].map(([j, word]) => ({ word, a: x.curve(x.A, j), b: x.curve(x.B, j) })).filter((j) => j.a && j.b);
+  if (joints.length) {
+    sh.row(r, ['Share of the turn (%)'].concat(joints.flatMap((j) => [j.word + ', ' + nameA.toLowerCase() + ' (°)', j.word + ', ' + nameB.toLowerCase() + ' (°)'])), HEAD).height(r, 56);
+    const N1 = { fmt: '0.0', h: 'right' };
+    for (let k = 0; k <= 100; k++) sh.row(r + 1 + k, [k].concat(joints.flatMap((j) => [j.a.mean[k], j.b.mean[k]])), [{ fmt: '0', h: 'left' }].concat(joints.flatMap(() => [N1, N1])));
+    r += 103;
+    sh.row(r, ['The average through one turn of the pedals for each leg’s ride, from one moment the ankle is at its highest (0%) to the next (100%): the lines in the charts on the first sheet. Knee: 0° is a straight knee. Hip: the angle between thigh and trunk. Ankle: the angle between shin and foot, the roughest of the three.'], SMALL);
+    r += 1;
+  }
+  sh.row(r + 1, [NOTICE], SMALL);
+  return [title, 'The two legs of the visit of ' + niceDate(x.date, true) + ' on the bike: each measure for each leg with the difference worked out by a formula, and the curves in the charts.'];
+}
 /** The History page for one patient as an Excel workbook: the progress between the two visits picked on the page, every measure over time, and every saved number. */
 async function historyWorkbook(patient) {
   const order = (a, b) => (a.patient + a.date + a.savedAt).localeCompare(b.patient + b.date + b.savedAt);
@@ -7344,7 +7473,7 @@ async function historyWorkbook(patient) {
   document.body.append(box);
   try {
     const usable = METRICS.filter((m) => mine.some((x) => metricValues(m, x).some(isNum)));
-    const nodes = [progressSection(mine, () => {}), el('section', { class: 'section' }, el('h2', { text: 'Each measure over time' }), usable.map((m) => trendChart(mine, m)))];
+    const nodes = [progressSection(mine, () => {}), bikeSidesSection(mine), el('section', { class: 'section' }, el('h2', { text: 'Each measure over time' }), usable.map((m) => trendChart(mine, m)))].filter(Boolean);
     box.append(...nodes);
     box.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));       // the page itself holds these ids while the copy exists
     const blocks = blocksFrom(nodes);
@@ -7363,9 +7492,10 @@ async function historyWorkbook(patient) {
     const wb = Xlsx.workbook({ title: 'Gait Tracker: history for ' + patient, creator: 'Gait Tracker', footer });
     const report = wb.sheet('Progress', { gridlines: false, scale: 75, footer });
     sessionsSheet(wb, all);
+    const sides = bikeSidesSheet(wb, mine);
     writeReport(report, { sub: 'History of saved sessions, for prosthetics follow-up', factsTitle: 'Patient', facts, blocks,
-      othersTitle: 'The other sheet in this workbook', othersIntro: 'The charts above are pictures. The numbers behind them are on the second sheet as ordinary cells.',
-      others: [['Sessions', 'Every saved session with every number it holds, one row for each. It lists all patient codes saved in this browser, not only ' + patient + '.']] });
+      othersTitle: sides ? 'The other sheets in this workbook' : 'The other sheet in this workbook', othersIntro: sides ? 'The charts above are pictures. The numbers behind them are on these sheets as ordinary cells.' : 'The charts above are pictures. The numbers behind them are on the second sheet as ordinary cells.',
+      others: [['Sessions', 'Every saved session with every number it holds, one row for each. It lists all patient codes saved in this browser, not only ' + patient + '.']].concat(sides ? [sides] : []) });
     return await wb.build();
   } finally { box.remove(); }
 }
@@ -9231,8 +9361,8 @@ function cycleMethodNote() {
   return el('details', { class: 'method' },
     el('summary', { text: 'How these numbers are made, and how far to trust them' }),
     el('p', { text: 'A body-tracking model marks the joints in every frame. A turn of the pedals is counted from one moment the ankle toward the camera is at its highest to the next, so the count does not depend on finding the centre of the pedals. The pedalling rate is the number of those turns each minute. Knee, hip and ankle angles are read in every frame and laid over one another turn by turn.' }),
-    el('p', { text: 'Only the leg toward the camera is measured. The other leg is behind the bike and behind the near leg for most of every turn. The tracking model still draws it, but as a guess that follows the leg it can see, so it is shown as a thin broken line and is not reported. To compare the legs, film once from each side of the bike, with the same saddle height and resistance.' }),
-    el('p', { text: 'In this tool’s checks on a simulated rider, in a video of ordinary sharpness, every turn was counted, the pedalling rate came out within about half a turn a minute, and knee and hip angles within about 2 to 3 degrees. On one real recording of a rider on an exercise bike, the turns it found matched, one for one, a separate count made from the picture alone, without the tracking model. The angles have not been checked against a second measurement such as a motion laboratory or a goniometer, and not on prosthetic limbs.' }),
+    el('p', { text: 'Only the leg toward the camera is measured. The other leg is behind the bike and behind the near leg for most of every turn. The tracking model still draws it, but as a guess that follows the leg it can see, so it is shown as a thin broken line and is not reported. To compare the legs, film once from each side of the bike, with the same saddle height and resistance and at about the same rate, and save both rides under the same patient code and date. The History page then lays the two legs side by side.' }),
+    el('p', { text: 'In this tool’s checks on a simulated rider, in a video of ordinary sharpness, every turn was counted, the pedalling rate came out within about half a turn a minute, and knee and hip angles within about 2 to 3 degrees. On two real recordings of a rider on an exercise bike, one filmed from each side, the turns it found matched, one for one, a separate count made from the picture alone, without the tracking model. The angles have not been checked against a second measurement such as a motion laboratory or a goniometer, and not on prosthetic limbs.' }),
     el('p', { text: 'The angles are the ones the picture shows from the side. With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The ankle is the roughest of the three: it rests on where the model puts the toes, which a shoe hides.' }),
     el('p', { text: 'The pedalling rate and the joint angles do not depend on calibration. Trunk lean depends on the camera being level, so mark an upright when calibrating. How far the hip moves on the saddle is given in centimetres when the patient’s height is entered, and is approximate.' }),
     el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit, on the same bike with the same settings. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical assessment.' }));
@@ -9294,7 +9424,15 @@ function renderSaveBar() {
   if (!bar) return;
   const has = S.form.patient.trim().length > 0, got = measured(S.result);
   const excel = S.result && S.result.ok ? el('button', { class: 'btn', type: 'button', id: 'excel', text: 'Download as Excel', on: { click: saveWorkbook } }) : null;
-  if (S.savedId) { bar.replaceChildren(el('span', { class: 'msg', text: 'Saved for ' + S.form.patient.trim() + ' on ' + niceDate(S.form.date, true) + '.' }), el('button', { class: 'btn', type: 'button', text: 'Open history', on: { click: () => go('history') } }), excel || ''); return; }
+  if (S.savedId) {
+    // A ride measures one leg. Once the same visit has a ride from each side, History lays the two legs side by side.
+    const kept = S.data.sessions.find((x) => x.id === S.savedId), ride = kept && activityOf(kept) === 'cycle';
+    const both = ride && bikePairs(S.data.sessions.filter((x) => x.patient === kept.patient)).some((p) => p.date === kept.date);
+    const toSides = () => { S.history.patient = kept.patient; S.history.pair = kept.date; go('history'); const sec = $('#h-sides'); if (sec) sec.scrollIntoView({ block: 'start' }); };
+    bar.replaceChildren(el('span', { class: 'msg', text: 'Saved for ' + S.form.patient.trim() + ' on ' + niceDate(S.form.date, true) + '.' + (both ? ' Both legs are now saved for this visit.' : ride ? ' Film from the other side and save that ride too: History then shows the two legs side by side.' : '') }),
+      both ? el('button', { class: 'btn', type: 'button', text: 'See both legs side by side', on: { click: toSides } }) : el('button', { class: 'btn', type: 'button', text: 'Open history', on: { click: () => go('history') } }), excel || '');
+    return;
+  }
   bar.replaceChildren(
     el('button', { class: 'btn primary', type: 'button', text: 'Save this session', disabled: !(has && got), on: { click: saveSession } }),
     excel || '',
@@ -9368,7 +9506,8 @@ function sessionFrom(r, form, source, cap) {
     const c = r.cycling;
     out.activity = 'cycle';
     out.cycle = { leg: c.leg, turns: c.turns };
-    for (const j of ['knee', 'hip', 'ankle']) curves[j + 'Cy' + c.leg] = c.curves[j].mean.map((v) => Math.round(v));
+    // To a tenth of a degree: the two legs' curves are later laid over one another, and whole degrees would show as steps.
+    for (const j of ['knee', 'hip', 'ankle']) curves[j + 'Cy' + c.leg] = c.curves[j].mean.map((v) => Math.round(v * 10) / 10);
     out.q.turns = r.quality.turns || null;
   }
   return out;
@@ -9509,7 +9648,7 @@ function renderHistory() {
   const pick = (label, id, value, opts, fn) => el('div', { class: 'field' }, el('label', { for: id, text: label }),
     el('select', { id, on: { change: (e) => { fn(e.target.value); renderHistory(); } } }, opts.map((o) => el('option', { value: o.value, selected: o.value === value, text: o.text }))));
   box.append(el('div', { class: 'toolbar' },
-    pick('Patient code', 'h-patient', S.history.patient, patients.map((p) => ({ value: p, text: p + ' (' + all.filter((s) => s.patient === p).length + ')' })), (v) => { S.history.patient = v; S.history.from = ''; S.history.to = ''; })));
+    pick('Patient code', 'h-patient', S.history.patient, patients.map((p) => ({ value: p, text: p + ' (' + all.filter((s) => s.patient === p).length + ')' })), (v) => { S.history.patient = v; S.history.from = ''; S.history.to = ''; S.history.pair = ''; })));
 
   // What changed between two visits.
   box.append(progressSection(mine, (key) => {
@@ -9518,6 +9657,10 @@ function renderHistory() {
     const chart = $('#h-trend');
     if (chart) chart.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
+
+  // The two legs of one visit on the bike, when it was filmed from each side.
+  const sides = bikeSidesSection(mine);
+  if (sides) box.append(sides);
 
   // One measure across every saved session.
   const usable = METRICS.filter((m) => mine.some((s) => metricValues(m, s).some(isNum)));

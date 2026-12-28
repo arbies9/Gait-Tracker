@@ -197,3 +197,69 @@ function sparkline(series, from, to, absolute) {
   box.append(svg);
   return box;
 }
+
+/* ------------------------------------------------------------------ both legs on the bike */
+/* A ride measures the leg toward the camera, so the two legs of one visit come from two rides, one
+   filmed from each side. This lays them side by side. */
+
+/** The visits at which this patient was filmed on the bike from each side, newest first. For each
+    leg the newest ride of that day is taken, leaving out one whose tracking was poor when the day has a better one. */
+function bikePairs(mine) {
+  const days = new Map();
+  for (const s of mine) {
+    const leg = activityOf(s) === 'cycle' && s.cycle ? s.cycle.leg : null;
+    if (leg !== 'L' && leg !== 'R') continue;
+    if (!days.has(s.date)) days.set(s.date, {});
+    const day = days.get(s.date), had = day[leg], poor = (x) => !!(x.q && x.q.level === 'bad');
+    if (!had || (poor(had) && !poor(s)) || (poor(had) === poor(s) && String(s.savedAt) >= String(had.savedAt))) day[leg] = s;
+  }
+  return [...days.keys()].sort().reverse().filter((d) => days.get(d).L && days.get(d).R).map((date) => ({ date, L: days.get(date).L, R: days.get(date).R }));
+}
+/** One pair of rides read for showing: which is the first limb's, the measures of each, and the curves. */
+function bikeSides(pair) {
+  const later = String(pair.L.savedAt) > String(pair.R.savedAt) ? pair.L : pair.R, L = limbs(later.side);
+  const A = pair[L.a], B = pair[L.b];
+  const of = (s, key) => { const v = (s.m || {})[key + s.cycle.leg]; return isNum(v) ? v : null; };
+  const rate = (s) => { const v = (s.m || {}).cyCadence; return isNum(v) ? v : null; };
+  const flat = new Array(101).fill(0);
+  // A curve saved in whole degrees (as version 0.3.0 did) is evened out over five points round the turn, so that it does not draw as steps.
+  const even = (c) => (c.every((v) => v === Math.round(v)) ? c.map((_, k) => { let sum = 0; for (let j = -2; j <= 2; j++) sum += c[((k + j) % 100 + 100) % 100]; return sum / 5; }) : c);
+  const curve = (s, joint) => { const c = (s.curves || {})[joint + 'Cy' + s.cycle.leg]; return Array.isArray(c) && c.length === 101 && c.every(isNum) ? { mean: even(c), sd: flat, n: (s.cycle && s.cycle.turns) || 1 } : null; };
+  const measures = [
+    ['cyKneeTop', 'Knee bend at its most'], ['cyKneeBottom', 'Knee bend at its least'], ['cyKneeRange', 'Knee bend range'],
+    ['cyHipRange', 'Hip range'], ['cyAnkleRange', 'Ankle movement'],
+  ].map(([key, label]) => ({ key, label, unit: '°', d: 0, a: of(A, key), b: of(B, key), more: 'larger' })).filter((r) => isNum(r.a) && isNum(r.b));
+  const ra = rate(A), rb = rate(B);
+  // Rates more than a tenth apart: the rides were not alike, and the joints move differently at different rates.
+  const unlike = isNum(ra) && isNum(rb) && Math.abs(ra - rb) > 0.1 * (ra + rb) / 2;
+  return { date: pair.date, L, A, B, ra, rb, unlike, measures, of, curve };
+}
+function bikeSidesSection(mine) {
+  const pairs = bikePairs(mine);
+  if (!pairs.length) return null;
+  const x = bikeSides(pairs.find((p) => p.date === S.history.pair) || pairs[0]), L = x.L;
+  const wrap = el('section', { class: 'section', id: 'h-sides', 'aria-labelledby': 'h-sides-title' }, el('h2', { id: 'h-sides-title', text: 'Both legs on the bike' }));
+  if (pairs.length > 1) {
+    wrap.append(el('div', { class: 'toolbar' }, el('div', { class: 'field' }, el('label', { for: 'h-pair', text: 'Visit' }),
+      el('select', { id: 'h-pair', on: { change: (e) => { S.history.pair = e.target.value; renderHistory(); const again = $('#h-sides'); if (again) again.scrollIntoView({ block: 'start' }); } } },
+        pairs.map((p) => el('option', { value: p.date, selected: p.date === x.date, text: niceDate(p.date, true) }))))));
+  }
+  const turns = (v) => (isNum(v) ? v.toFixed(0) : '–');
+  wrap.append(el('p', { class: 'lede', text: 'On ' + niceDate(x.date, true) + ' this patient was filmed on the bike from each side. Each leg comes from its own ride: the ' + L.aLong + ' leg at ' + turns(x.ra) + ' turns a minute, the ' + L.bLong + ' leg at ' + turns(x.rb) + '.' }));
+  if (x.unlike) {
+    wrap.append(el('p', { class: 'callout' }, el('strong', { text: 'The two rides were at different rates: ' + turns(x.ra) + ' and ' + turns(x.rb) + ' turns a minute.' }),
+      ' How far the joints move changes with the rate and the resistance, so part of a difference between the legs can come from the rides and not from the legs. To compare the legs fairly, ride at the same resistance and about the same rate for both.'));
+  }
+  if (x.measures.length) wrap.append(differenceChart(x.measures, L, { title: 'Side-to-side differences on the bike', degrees: true, more: ' Each side comes from its own ride.' }));
+  const cyc = { one: 'turn', many: 'turns', axis: 'share of one turn of the pedals, from the foot’s highest point round to the next', axisShort: 'share of one turn, top to top' };
+  const series = (joint) => [{ name: L.A + ' leg', color: 'var(--p)', curve: x.curve(x.A, joint) }, { name: L.B + ' leg', color: 'var(--i)', curve: x.curve(x.B, joint) }];
+  for (const [joint, title, sub, free] of [
+    ['knee', 'Knee bend, both legs', '0° is a straight knee. Each line is the average of that leg’s ride.', false],
+    ['hip', 'Hip bend, both legs', 'The angle between thigh and trunk: 0° is the thigh in line with the trunk. Each line is the average of that leg’s ride.', false],
+    ['ankle', 'Ankle, both legs', 'The angle between shin and foot. This is the roughest of the three: it rests on where the tracking puts the toes, which a shoe hides.', true]]) {
+    const s = series(joint);
+    if (s[0].curve && s[1].curve) wrap.append(cycleChart(Object.assign({ title, sub, series: s, free, plain: true }, cyc)));
+  }
+  wrap.append(el('p', { class: 'note', style: 'margin-top:14px', text: 'Each side is measured in its own recording, with the camera on that side, so this sets two rides next to each other and not two legs in the same turn of the pedals. Treat a difference smaller than about 5 degrees as within what the video can show.' }));
+  return wrap;
+}

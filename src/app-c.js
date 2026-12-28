@@ -1150,8 +1150,8 @@ function cycleMethodNote() {
   return el('details', { class: 'method' },
     el('summary', { text: 'How these numbers are made, and how far to trust them' }),
     el('p', { text: 'A body-tracking model marks the joints in every frame. A turn of the pedals is counted from one moment the ankle toward the camera is at its highest to the next, so the count does not depend on finding the centre of the pedals. The pedalling rate is the number of those turns each minute. Knee, hip and ankle angles are read in every frame and laid over one another turn by turn.' }),
-    el('p', { text: 'Only the leg toward the camera is measured. The other leg is behind the bike and behind the near leg for most of every turn. The tracking model still draws it, but as a guess that follows the leg it can see, so it is shown as a thin broken line and is not reported. To compare the legs, film once from each side of the bike, with the same saddle height and resistance.' }),
-    el('p', { text: 'In this tool’s checks on a simulated rider, in a video of ordinary sharpness, every turn was counted, the pedalling rate came out within about half a turn a minute, and knee and hip angles within about 2 to 3 degrees. On one real recording of a rider on an exercise bike, the turns it found matched, one for one, a separate count made from the picture alone, without the tracking model. The angles have not been checked against a second measurement such as a motion laboratory or a goniometer, and not on prosthetic limbs.' }),
+    el('p', { text: 'Only the leg toward the camera is measured. The other leg is behind the bike and behind the near leg for most of every turn. The tracking model still draws it, but as a guess that follows the leg it can see, so it is shown as a thin broken line and is not reported. To compare the legs, film once from each side of the bike, with the same saddle height and resistance and at about the same rate, and save both rides under the same patient code and date. The History page then lays the two legs side by side.' }),
+    el('p', { text: 'In this tool’s checks on a simulated rider, in a video of ordinary sharpness, every turn was counted, the pedalling rate came out within about half a turn a minute, and knee and hip angles within about 2 to 3 degrees. On two real recordings of a rider on an exercise bike, one filmed from each side, the turns it found matched, one for one, a separate count made from the picture alone, without the tracking model. The angles have not been checked against a second measurement such as a motion laboratory or a goniometer, and not on prosthetic limbs.' }),
     el('p', { text: 'The angles are the ones the picture shows from the side. With the camera at an angle to the bike, or a knee that moves outward as it bends, they read smaller than the joint angles themselves. The ankle is the roughest of the three: it rests on where the model puts the toes, which a shoe hides.' }),
     el('p', { text: 'The pedalling rate and the joint angles do not depend on calibration. Trunk lean depends on the camera being level, so mark an upright when calibrating. How far the hip moves on the saddle is given in centimetres when the patient’s height is entered, and is approximate.' }),
     el('p', { text: 'The numbers are most useful for following one patient over time, filmed the same way at each visit, on the same bike with the same settings. Gait Tracker is a tool and can make mistakes: check its numbers against the video and your own judgement before relying on them. It is not a medical device and does not replace a clinical assessment.' }));
@@ -1213,7 +1213,15 @@ function renderSaveBar() {
   if (!bar) return;
   const has = S.form.patient.trim().length > 0, got = measured(S.result);
   const excel = S.result && S.result.ok ? el('button', { class: 'btn', type: 'button', id: 'excel', text: 'Download as Excel', on: { click: saveWorkbook } }) : null;
-  if (S.savedId) { bar.replaceChildren(el('span', { class: 'msg', text: 'Saved for ' + S.form.patient.trim() + ' on ' + niceDate(S.form.date, true) + '.' }), el('button', { class: 'btn', type: 'button', text: 'Open history', on: { click: () => go('history') } }), excel || ''); return; }
+  if (S.savedId) {
+    // A ride measures one leg. Once the same visit has a ride from each side, History lays the two legs side by side.
+    const kept = S.data.sessions.find((x) => x.id === S.savedId), ride = kept && activityOf(kept) === 'cycle';
+    const both = ride && bikePairs(S.data.sessions.filter((x) => x.patient === kept.patient)).some((p) => p.date === kept.date);
+    const toSides = () => { S.history.patient = kept.patient; S.history.pair = kept.date; go('history'); const sec = $('#h-sides'); if (sec) sec.scrollIntoView({ block: 'start' }); };
+    bar.replaceChildren(el('span', { class: 'msg', text: 'Saved for ' + S.form.patient.trim() + ' on ' + niceDate(S.form.date, true) + '.' + (both ? ' Both legs are now saved for this visit.' : ride ? ' Film from the other side and save that ride too: History then shows the two legs side by side.' : '') }),
+      both ? el('button', { class: 'btn', type: 'button', text: 'See both legs side by side', on: { click: toSides } }) : el('button', { class: 'btn', type: 'button', text: 'Open history', on: { click: () => go('history') } }), excel || '');
+    return;
+  }
   bar.replaceChildren(
     el('button', { class: 'btn primary', type: 'button', text: 'Save this session', disabled: !(has && got), on: { click: saveSession } }),
     excel || '',
@@ -1287,7 +1295,8 @@ function sessionFrom(r, form, source, cap) {
     const c = r.cycling;
     out.activity = 'cycle';
     out.cycle = { leg: c.leg, turns: c.turns };
-    for (const j of ['knee', 'hip', 'ankle']) curves[j + 'Cy' + c.leg] = c.curves[j].mean.map((v) => Math.round(v));
+    // To a tenth of a degree: the two legs' curves are later laid over one another, and whole degrees would show as steps.
+    for (const j of ['knee', 'hip', 'ankle']) curves[j + 'Cy' + c.leg] = c.curves[j].mean.map((v) => Math.round(v * 10) / 10);
     out.q.turns = r.quality.turns || null;
   }
   return out;
@@ -1428,7 +1437,7 @@ function renderHistory() {
   const pick = (label, id, value, opts, fn) => el('div', { class: 'field' }, el('label', { for: id, text: label }),
     el('select', { id, on: { change: (e) => { fn(e.target.value); renderHistory(); } } }, opts.map((o) => el('option', { value: o.value, selected: o.value === value, text: o.text }))));
   box.append(el('div', { class: 'toolbar' },
-    pick('Patient code', 'h-patient', S.history.patient, patients.map((p) => ({ value: p, text: p + ' (' + all.filter((s) => s.patient === p).length + ')' })), (v) => { S.history.patient = v; S.history.from = ''; S.history.to = ''; })));
+    pick('Patient code', 'h-patient', S.history.patient, patients.map((p) => ({ value: p, text: p + ' (' + all.filter((s) => s.patient === p).length + ')' })), (v) => { S.history.patient = v; S.history.from = ''; S.history.to = ''; S.history.pair = ''; })));
 
   // What changed between two visits.
   box.append(progressSection(mine, (key) => {
@@ -1437,6 +1446,10 @@ function renderHistory() {
     const chart = $('#h-trend');
     if (chart) chart.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
+
+  // The two legs of one visit on the bike, when it was filmed from each side.
+  const sides = bikeSidesSection(mine);
+  if (sides) box.append(sides);
 
   // One measure across every saved session.
   const usable = METRICS.filter((m) => mine.some((s) => metricValues(m, s).some(isNum)));

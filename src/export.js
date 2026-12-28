@@ -18,8 +18,19 @@ function walkStem() {
 
 /* ------------------------------------------------------------------ pictures for the workbook */
 const SVG_LOOK = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-family', 'font-size', 'font-weight'];
+/* The picture is made at once, with toDataURL. toBlob hands the work to the browser's idle time, and a browser
+   that finds none (while the page scrolls, or just after a press) waits about a second for each picture: a
+   history workbook of sixty charts then took a minute where it takes one second. */
 function canvasPng(c) {
-  return new Promise((resolve, reject) => c.toBlob((b) => { if (!b) return reject(new Error('picture')); b.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject); }, 'image/png'));
+  return new Promise((resolve, reject) => {
+    try {
+      const url = c.toDataURL('image/png'), at = url.indexOf(',');
+      if (at < 0 || !/^data:image\/png/.test(url)) return reject(new Error('picture'));
+      const bin = atob(url.slice(at + 1)), out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      resolve(out);
+    } catch (e) { reject(e); }
+  });
 }
 /** Any drawing from the page (an svg element inside .for-file) as a PNG twice as fine as the screen.
     pad: room added at the sides, for labels the page lets run past the edge of a chart. */
@@ -712,6 +723,52 @@ function sessionsSheet(wb, list) {
   sh.row(list.length + 3, ['Camera off level: read from an upright marked in the picture (and then corrected for), or from a phone’s own sensor. Sessions saved before calibration was added show None.'], SMALL);
   sh.row(list.length + 4, [NOTICE], SMALL);
 }
+/** The two legs of one visit on the bike, as numbers: each measure for each leg with the difference worked out by a formula, and the curves the charts draw. */
+function bikeSidesSheet(wb, mine) {
+  const pairs = bikePairs(mine);
+  if (!pairs.length) return null;
+  const x = bikeSides(pairs.find((p) => p.date === S.history.pair) || pairs[0]), L = x.L, title = 'Both legs on the bike';
+  const named = (leg, word) => word + ' leg' + (L.sided ? ' (' + (leg === 'L' ? 'left' : 'right') + ')' : '');
+  const nameA = named(L.a, L.A), nameB = named(L.b, L.B);
+  const sh = wb.sheet(title, {});
+  sh.width(0, 0, 250).width(1, 6, 132);
+  sh.row(0, ['Measure', nameA, nameB, 'Difference: ' + nameA.toLowerCase() + ' minus ' + nameB.toLowerCase(), 'Unit'], HEAD).height(0, 56);
+  const whole = (s, key) => { const v = (s.m || {})[key]; return isNum(v) ? v : null; };
+  const rows = [
+    ['Pedalling rate of the ride', x.ra, x.rb, 'turns/min', '0.0'],
+    ['Whole turns of the pedals measured', (x.A.cycle || {}).turns, (x.B.cycle || {}).turns, 'turns', '0'],
+    ['Knee bend at its most', x.of(x.A, 'cyKneeTop'), x.of(x.B, 'cyKneeTop'), '°', '0.0'],
+    ['Knee bend at its least', x.of(x.A, 'cyKneeBottom'), x.of(x.B, 'cyKneeBottom'), '°', '0.0'],
+    ['Knee bend range', x.of(x.A, 'cyKneeRange'), x.of(x.B, 'cyKneeRange'), '°', '0.0'],
+    ['Hip bend at its most', x.of(x.A, 'cyHipMost'), x.of(x.B, 'cyHipMost'), '°', '0.0'],
+    ['Hip bend at its least', x.of(x.A, 'cyHipLeast'), x.of(x.B, 'cyHipLeast'), '°', '0.0'],
+    ['Hip range', x.of(x.A, 'cyHipRange'), x.of(x.B, 'cyHipRange'), '°', '0.0'],
+    ['Ankle movement', x.of(x.A, 'cyAnkleRange'), x.of(x.B, 'cyAnkleRange'), '°', '0.0'],
+    ['Trunk forward lean during the ride', whole(x.A, 'cyLean'), whole(x.B, 'cyLean'), '°', '0.0'],
+  ];
+  rows.forEach(([label, a, b, unit, fmt], i) => {
+    const R = i + 2, N = { fmt, h: 'right' };
+    // How many turns a recording held says how long it ran, not how the legs differ: that row gets no difference.
+    sh.row(i + 1, [label, isNum(a) ? a : null, isNum(b) ? b : null, isNum(a) && isNum(b) && unit !== 'turns' ? { f: 'B' + R + '-C' + R, v: a - b } : null, unit], [null, N, N, N, null]);
+  });
+  let r = rows.length + 1;
+  sh.row(r, ['Footage file', x.A.video || '', x.B.video || ''], [null, { color: FILE.ink2 }, { color: FILE.ink2 }]);
+  r += 2;
+  sh.row(r, ['Each leg comes from its own ride on ' + niceDate(x.date, true) + ', filmed from that leg’s side of the bike. The difference sets two rides next to each other, not two legs in the same turn of the pedals.' + (x.unlike ? ' The two rides were at different pedalling rates, so part of a difference between the legs can come from the rides and not from the legs.' : '') + ' Treat a difference smaller than about 5 degrees as within what the video can show.'], SMALL);
+  r += 2;
+  // The curves as the charts draw them.
+  const joints = [['knee', 'Knee bend'], ['hip', 'Hip bend'], ['ankle', 'Ankle, shin to foot']].map(([j, word]) => ({ word, a: x.curve(x.A, j), b: x.curve(x.B, j) })).filter((j) => j.a && j.b);
+  if (joints.length) {
+    sh.row(r, ['Share of the turn (%)'].concat(joints.flatMap((j) => [j.word + ', ' + nameA.toLowerCase() + ' (°)', j.word + ', ' + nameB.toLowerCase() + ' (°)'])), HEAD).height(r, 56);
+    const N1 = { fmt: '0.0', h: 'right' };
+    for (let k = 0; k <= 100; k++) sh.row(r + 1 + k, [k].concat(joints.flatMap((j) => [j.a.mean[k], j.b.mean[k]])), [{ fmt: '0', h: 'left' }].concat(joints.flatMap(() => [N1, N1])));
+    r += 103;
+    sh.row(r, ['The average through one turn of the pedals for each leg’s ride, from one moment the ankle is at its highest (0%) to the next (100%): the lines in the charts on the first sheet. Knee: 0° is a straight knee. Hip: the angle between thigh and trunk. Ankle: the angle between shin and foot, the roughest of the three.'], SMALL);
+    r += 1;
+  }
+  sh.row(r + 1, [NOTICE], SMALL);
+  return [title, 'The two legs of the visit of ' + niceDate(x.date, true) + ' on the bike: each measure for each leg with the difference worked out by a formula, and the curves in the charts.'];
+}
 /** The History page for one patient as an Excel workbook: the progress between the two visits picked on the page, every measure over time, and every saved number. */
 async function historyWorkbook(patient) {
   const order = (a, b) => (a.patient + a.date + a.savedAt).localeCompare(b.patient + b.date + b.savedAt);
@@ -721,7 +778,7 @@ async function historyWorkbook(patient) {
   document.body.append(box);
   try {
     const usable = METRICS.filter((m) => mine.some((x) => metricValues(m, x).some(isNum)));
-    const nodes = [progressSection(mine, () => {}), el('section', { class: 'section' }, el('h2', { text: 'Each measure over time' }), usable.map((m) => trendChart(mine, m)))];
+    const nodes = [progressSection(mine, () => {}), bikeSidesSection(mine), el('section', { class: 'section' }, el('h2', { text: 'Each measure over time' }), usable.map((m) => trendChart(mine, m)))].filter(Boolean);
     box.append(...nodes);
     box.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));       // the page itself holds these ids while the copy exists
     const blocks = blocksFrom(nodes);
@@ -740,9 +797,10 @@ async function historyWorkbook(patient) {
     const wb = Xlsx.workbook({ title: 'Gait Tracker: history for ' + patient, creator: 'Gait Tracker', footer });
     const report = wb.sheet('Progress', { gridlines: false, scale: 75, footer });
     sessionsSheet(wb, all);
+    const sides = bikeSidesSheet(wb, mine);
     writeReport(report, { sub: 'History of saved sessions, for prosthetics follow-up', factsTitle: 'Patient', facts, blocks,
-      othersTitle: 'The other sheet in this workbook', othersIntro: 'The charts above are pictures. The numbers behind them are on the second sheet as ordinary cells.',
-      others: [['Sessions', 'Every saved session with every number it holds, one row for each. It lists all patient codes saved in this browser, not only ' + patient + '.']] });
+      othersTitle: sides ? 'The other sheets in this workbook' : 'The other sheet in this workbook', othersIntro: sides ? 'The charts above are pictures. The numbers behind them are on these sheets as ordinary cells.' : 'The charts above are pictures. The numbers behind them are on the second sheet as ordinary cells.',
+      others: [['Sessions', 'Every saved session with every number it holds, one row for each. It lists all patient codes saved in this browser, not only ' + patient + '.']].concat(sides ? [sides] : []) });
     return await wb.build();
   } finally { box.remove(); }
 }

@@ -80,12 +80,17 @@ gives the steps and the pace from the trunk alone, gives nothing for either leg,
 
 **Cycling.** On an exercise bike filmed from the side: the pedalling rate and how even it is, the
 knee, hip and ankle through a turn of the pedals, and trunk lean. One recording measures the leg
-toward the camera, so film from each side to have both legs.
+toward the camera, so film from each side to have both legs. Save the two rides under the same
+patient code and date, and the History page lays the legs side by side: how many degrees each
+joint differs, and the curves through a turn drawn over one another. Ride both at the same
+resistance and about the same rate. The page says so when the rates were far apart, because part
+of a difference between the legs can then come from the rides.
 
-Both have been checked on simulated figures with known answers and on one real recording each. On
-the real stairs recording the number of steps and the pace matched a count made by hand. Timing
-for each foot on stairs, and the joint angles on stairs and on the bike, have not been compared
-with another measurement.
+Both have been checked on simulated figures with known answers and on real recordings: one on
+stairs, and two on an exercise bike, one from each side. On the stairs recording the number of
+steps and the pace matched a count made by hand. On both bike recordings the turns counted matched
+a count made from the picture alone, without the body tracking. Timing for each foot on stairs,
+and the joint angles on stairs and on the bike, have not been compared with another measurement.
 
 ## Calibrating the camera
 
@@ -189,8 +194,8 @@ The analysis checks run anywhere that has Node:
     node test/stairs.test.cjs
     node test/cycle.test.cjs
 
-The last two also check one real recording each when its tracked joints are at hand in
-`test/data/`. Those files are not kept in this repository, and the checks that need them are
+The last two also check real recordings (one on stairs, two on a bike) when their tracked joints
+are at hand in `test/data/`. Those files are not kept in this repository, and the checks that need them are
 skipped without them.
 
 So does the check of the real pairing services, given Node 22 and the internet. The

@@ -1,6 +1,7 @@
-// Tests of the cycling measurement against simulated riders with known answers, and, when its
-// tracked joints are at hand (test/data/bike1-frames.json, not kept in the repository), against a
-// real recording whose turns were also counted without the pose model.
+// Tests of the cycling measurement against simulated riders with known answers, and, when their
+// tracked joints are at hand (test/data/bike1-frames.json and bike2-frames.json, not kept in the
+// repository), against two real recordings, one from each side of the bike, whose turns were also
+// counted without the pose model.
 // Run: node test/cycle.test.cjs
 const fs = require('node:fs');
 const path = require('node:path');
@@ -292,6 +293,42 @@ compare('ordinary video, 60 frames a second', ride({ noisePx: 3, fps: 60, seed: 
     const st = E.analyzeStairs(input, {});
     truthy(g, 'stairs measures nothing', !(st.stairs && (st.stairs.up || st.stairs.down)), codes(st).join(','));
   } else results.push({ group: g, name: 'skipped: test/data/bike1-frames.json is not here', got: '', want: '', tol: '', unit: '', ok: true });
+}
+
+/* ---------- a second real recording: the same bike filmed from the other side ---------- */
+{
+  const g = 'real recording from the other side (right leg)';
+  const file = path.join(__dirname, 'data', 'bike2-frames.json'), other = path.join(__dirname, 'data', 'bike1-frames.json');
+  if (fs.existsSync(file)) {
+    const read = (f) => { const d = JSON.parse(fs.readFileSync(f, 'utf8')), tr = E.buildTracks(d.frames)[0]; return { times: tr.times, poses: tr.poses, width: d.W, height: d.H }; };
+    const input = read(file);
+    const r = E.analyzeCycling(input, { view: 'auto', heightCm: 175 }), m = r.cycling;
+    truthy(g, 'measured', !!m, codes(r).join(','));
+    if (m) {
+      truthy(g, 'read as a side view of a rider facing right, right leg', r.view === 'side' && m.leg === 'R' && m.facing === 1, r.view + ' ' + m.leg + ' ' + m.facing);
+      check(g, 'whole turns counted', m.turns, 24, 0);
+      // Counted separately from the brightness of the picture in eight fixed windows near the crank, as the
+      // phase of the once-a-turn rise and fall: 23.95 to 24.05 turns between 2.07 s and 26.64 s.
+      const inWindow = m.perTurn.filter((p) => p.t0 > 2.0 && p.t0 + p.dur < 26.7);
+      check(g, 'turns between 2.07 and 26.64 s, against the count from picture brightness', inWindow.length, 24, 0);
+      check(g, 'rate over that stretch, against the same count', 60 * inWindow.length / inWindow.reduce((a, p) => a + p.dur, 0), 58.6, 0.5, '/min');
+      check(g, 'pedalling rate', m.cadence, 60.6, 1, '/min');
+      check(g, 'knee bend, most', m.knee.top, 121, 3, '°');
+      check(g, 'knee bend, least', m.knee.bottom, 52, 3, '°');
+      truthy(g, 'no caution, no frame thrown out', codes(r, 'warn').length + codes(r, 'bad').length === 0 && r.quality.glitchFrames === 0, codes(r).join(','));
+      truthy(g, 'the path of the ankle is round', r.quality.roundness > 0.6, String(r.quality.roundness));
+      // The same rider on the same bike from the two sides. Nothing says the two knees bend alike, but a reading
+      // that changed by tens of degrees with the side of the camera would be the camera's doing, not the knee's.
+      if (fs.existsSync(other)) {
+        const left = E.analyzeCycling(read(other), { view: 'auto', heightCm: 175 }).cycling;
+        truthy(g, 'the knee at the top of the stroke reads within 5° from either side of the bike', !!left && Math.abs(left.knee.top - m.knee.top) <= 5, left ? left.knee.top + ' and ' + m.knee.top : 'the first recording was not measured');
+      }
+    }
+    const walk = E.analyze(input, {});
+    truthy(g, 'walking says it is not a walk', walk.ok && !walk.timing && has(walk, 'pedalling'), codes(walk).join(','));
+    const st = E.analyzeStairs(input, {});
+    truthy(g, 'stairs measures nothing', !(st.stairs && (st.stairs.up || st.stairs.down)), codes(st).join(','));
+  } else results.push({ group: g, name: 'skipped: test/data/bike2-frames.json is not here', got: '', want: '', tol: '', unit: '', ok: true });
 }
 
 /* ---------- report ---------- */

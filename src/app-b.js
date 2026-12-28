@@ -299,19 +299,23 @@ function footfallChart(r, L) {
 
 /* ------------------------------------------------------------------ chart: side-to-side differences */
 function differenceChart(rows, L, o) {
+  // o.degrees: the measures are angles, and the difference is given in degrees, as shown: first side minus second.
+  // A percentage of the average says little for an angle, and nothing sensible when one side hardly moves.
+  const deg = !!(o && o.degrees), sign = deg ? '°' : '%';
+  const shown = (r, v) => +v.toFixed(r.d);
   // from, when given, is the pair the percentage is worked out from: the same measure before it was rounded for showing.
-  const data = rows.map((r) => Object.assign({ asym: r.from ? E.asymmetry(r.from[0], r.from[1]) : E.asymmetry(r.a, r.b) }, r));
+  const data = rows.map((r) => Object.assign({ asym: deg ? (isNum(r.a) && isNum(r.b) ? shown(r, r.a) - shown(r, r.b) : null) : r.from ? E.asymmetry(r.from[0], r.from[1]) : E.asymmetry(r.a, r.b) }, r));
   const maxAbs = Math.max(10, ...data.map((d) => (isNum(d.asym) ? Math.abs(d.asym) : 0)));
-  const D = Math.min(200, Math.ceil(maxAbs / 10) * 10);
+  const D = deg ? Math.ceil(maxAbs / 10) * 10 : Math.min(200, Math.ceil(maxAbs / 10) * 10);
   const val = (r, v) => (isNum(v) ? v.toFixed(r.d) + (r.unit === '°' ? '°' : ' ' + r.unit) : 'not measured');
   const words = (r) => {
     if (!isNum(r.asym)) return 'Could not be compared.';
     if (Math.abs(r.asym) < 0.5) return 'The same on both sides.';
-    return Math.abs(r.asym).toFixed(0) + '% ' + r.more + ' on the ' + (r.asym > 0 ? L.aLong : L.bLong) + ' side.';
+    return Math.abs(r.asym).toFixed(0) + sign + ' ' + r.more + ' on the ' + (r.asym > 0 ? L.aLong : L.bLong) + ' side.';
   };
   return chartFigure({
     title: (o && o.title) || 'Side-to-side differences',
-    sub: 'How much larger each measure is on one side, as a percentage of the average of the two sides. A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.' + ((o && o.more) || ''),
+    sub: (deg ? 'How many degrees larger each measure is on one side.' : 'How much larger each measure is on one side, as a percentage of the average of the two sides.') + ' A bar to the right means larger on the ' + L.aLong + ' side; to the left, larger on the ' + L.bLong + ' side.' + ((o && o.more) || ''),
     legend: [{ name: 'Larger on the ' + L.aLong + ' side', color: 'var(--p)' }, { name: 'Larger on the ' + L.bLong + ' side', color: 'var(--i)' }], legendBox: true,
     draw(plot, w, tip) {
       const wide = w >= 640, labelW = wide ? 168 : 0, valW = wide ? 168 : 0;
@@ -319,7 +323,7 @@ function differenceChart(rows, L, o) {
       const rowH = wide ? 34 : 56, top = 8, H = top + rowH * data.length + 26;
       const svg = sv('svg', { width: w, height: H, viewBox: '0 0 ' + w + ' ' + H, role: 'group', 'aria-label': 'Side-to-side differences' });
       const px = (v) => cx + (v / D) * half;
-      for (const g of [-D, -D / 2, D / 2, D]) svg.append(sv('text', { x: px(g), y: H - 6, 'text-anchor': 'middle', text: Math.abs(g) + '%' }));
+      for (const g of [-D, -D / 2, D / 2, D]) svg.append(sv('text', { x: px(g), y: H - 6, 'text-anchor': 'middle', text: Math.abs(g) + sign }));
       svg.append(sv('text', { x: cx, y: H - 6, 'text-anchor': 'middle', text: 'equal' }));
       // Wide: rules run the full height. Narrow: each row has a text line above its bar, so the
       // rules are drawn only behind the bars and never cross the text.
@@ -343,7 +347,7 @@ function differenceChart(rows, L, o) {
               : 'M' + cx + ',' + by + 'H' + (tipX + rr) + 'a' + rr + ',' + rr + ' 0 0 0 ' + (-rr) + ',' + rr + 'V' + (by + bh - rr) + 'a' + rr + ',' + rr + ' 0 0 0 ' + rr + ',' + rr + 'H' + cx + 'Z';
             svg.append(sv('path', { d, fill: dir > 0 ? 'var(--p)' : 'var(--i)' }));
           }
-          svg.append(sv('text', { x: tipX + dir * 6, y: by + 10.5, class: 'val', 'text-anchor': dir > 0 ? 'start' : 'end', text: (r.asym > 0 ? '+' : r.asym < 0 ? '−' : '') + Math.abs(r.asym).toFixed(0) + '%' }));
+          svg.append(sv('text', { x: tipX + dir * 6, y: by + 10.5, class: 'val', 'text-anchor': dir > 0 ? 'start' : 'end', text: (r.asym > 0 ? '+' : r.asym < 0 ? '−' : '') + Math.abs(r.asym).toFixed(0) + sign }));
         } else {
           svg.append(sv('text', { x: cx + 8, y: by + 10.5, text: 'not measured' }));
         }
@@ -367,7 +371,9 @@ function cycleChart(o) {
   const one = o.one || 'stride', many = o.many || 'strides', axis = o.axis || 'share of the stride, from one landing of the foot to its next', axisShort = o.axisShort || 'share of the stride, landing to landing';
   return chartFigure({
     title: o.title, sub: o.sub,
-    legend: series.map((s) => ({ name: s.name + ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '° (' + s.curve.n + ' ' + (s.curve.n === 1 ? one : many) + ')', color: s.color })),
+    // o.plain: the name and the count alone. Where the peak and the lowest are listed beside the chart, worked out turn by turn,
+    // the peak of the average curve would sit next to them a degree off and read as a mistake.
+    legend: series.map((s) => ({ name: s.name + (o.plain ? '' : ': peak ' + Math.round(Math.max(...s.curve.mean)) + '°, lowest ' + Math.round(Math.min(...s.curve.mean)) + '°') + ' (' + s.curve.n + ' ' + (s.curve.n === 1 ? one : many) + ')', color: s.color })),
     draw(plot, w, tip) {
       const H = 230, m = { l: 36, r: 14, t: 16, b: 34 };
       let lo = Infinity, hi = -Infinity;

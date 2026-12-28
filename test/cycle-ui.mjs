@@ -119,6 +119,7 @@ await step('a height typed just before pressing Save is used, and the first pres
   const s = await state(() => { const x = window.GaitTracker.state.data.sessions; return { n: x.length, last: x[x.length - 1] || null, bar: document.querySelector('#savebar').innerText }; });
   need(s.n === 1, 'sessions saved: ' + s.n);
   need(/^Saved for EXAMPLE/.test(s.bar), 'the bar says: ' + s.bar);
+  need(/Film from the other side and save that ride too: History then shows the two legs side by side\./.test(s.bar) && /Open history/.test(s.bar), 'the bar does not say how to get the other leg: ' + s.bar);
   const m = s.last.m;
   need(s.last.activity === 'cycle' && s.last.cycle.leg === 'L' && s.last.heightCm === 190, JSON.stringify([s.last.activity, s.last.cycle, s.last.heightCm]));
   need(Math.abs(m.cyHipUpCmL - m.cyHipUpL * 1.9 * 0.491) < 0.12, 'centimetres not scaled from the new height: ' + m.cyHipUpCmL + ' for ' + m.cyHipUpL + '%');
@@ -192,6 +193,108 @@ await step('a sided cycling measure shows a line for each leg', async () => {
   await page.locator('#h-trend').screenshot({ path: `${out}/${tag}-5-trend.png` });
 });
 
+let hbook;
+await step('both legs on the bike: the two rides of the last visit, side by side', async () => {
+  const sec = page.locator('#h-sides');
+  need(await sec.count() === 1, 'no section for the visit filmed from each side');
+  const heads = await page.$$eval('#history-body > section > h2', (els) => els.map((e) => e.textContent));
+  need(heads.join('|') === 'Progress|Both legs on the bike|One measure over time|Sessions for EXAMPLE', heads.join('|'));
+  const lede = await sec.locator('p.lede').innerText();
+  need(/this patient was filmed on the bike from each side/.test(lede) && /the prosthetic \(left\) leg at 7\d turns a minute, the intact \(right\) leg at 7\d\.$/.test(lede), lede);
+  need(await sec.locator('p.callout').count() === 0, 'two rides at the same rate are called unlike');
+  need(await sec.locator('#h-pair').count() === 0, 'a choice of visit is offered where one visit has both legs');
+  const charts = await sec.locator('figure.chart h3').allInnerTexts();
+  need(charts.join('|') === 'Side-to-side differences on the bike|Knee bend, both legs|Hip bend, both legs|Ankle, both legs', charts.join('|'));
+  // The differences, in degrees and as the two numbers shown give them.
+  const fig = sec.locator('figure.chart').first();
+  need(/How many degrees larger each measure is on one side\./.test(await fig.locator('.chart-sub').innerText()) && /Each side comes from its own ride\./.test(await fig.locator('.chart-sub').innerText()), await fig.locator('.chart-sub').innerText());
+  const marks = await fig.locator('svg text').evaluateAll((els) => els.map((e) => e.textContent));
+  need(marks.some((t) => /^[+−]\d+°$/.test(t)) && !marks.some((t) => /%/.test(t)), 'the chart is not in degrees: ' + marks.join(' '));
+  await fig.locator('.table-toggle').click();
+  const rows = await fig.locator('table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent)));
+  await fig.locator('.table-toggle').click();
+  const kept = await state(() => { const x = window.GaitTracker.state.data.sessions.filter((q) => q.activity === 'cycle'); return { l: x[2].m, r: x[3].m, dl: x[2].date, dr: x[3].date }; });
+  need(kept.dl === kept.dr, 'the two rides are not of one visit');
+  const keys = ['cyKneeTop', 'cyKneeBottom', 'cyKneeRange', 'cyHipRange', 'cyAnkleRange'];
+  need(rows.length === 5 && rows.map((r) => r[0]).join('|') === 'Knee bend at its most|Knee bend at its least|Knee bend range|Hip range|Ankle movement', rows.map((r) => r[0]).join('|'));
+  rows.forEach((r, i) => {
+    const a = Math.round(kept.l[keys[i] + 'L']), b = Math.round(kept.r[keys[i] + 'R']), d = a - b;
+    need(r[1] === a + '°' && r[2] === b + '°', r[0] + ': ' + r[1] + ' and ' + r[2] + ', saved ' + a + ' and ' + b);
+    need(r[3] === (d === 0 ? 'The same on both sides.' : Math.abs(d) + '° larger on the ' + (d > 0 ? 'prosthetic (left)' : 'intact (right)') + ' side.'), r[0] + ': ' + r[3] + ' for ' + a + ' and ' + b);
+  });
+  // The prosthetic foot's ankle does not move in the example and the other one does: the largest difference by far.
+  need(/^1\d° larger on the intact \(right\) side\.$/.test(rows[4][3]) && rows.slice(0, 4).every((r) => !/\d\d°/.test(r[3])), rows.map((r) => r[3]).join(' | '));
+  console.log('     ' + rows.map((r) => r[0] + ' ' + r[1] + ' / ' + r[2]).join(' ; '));
+  // Each curve chart: a line for each leg, named with its turns and no peak, since the peaks stand in the table above.
+  for (let i = 1; i <= 3; i++) {
+    const c = sec.locator('figure.chart').nth(i);
+    need((await c.locator('svg path[fill="none"]').count()) === 2, charts[i] + ': lines ' + await c.locator('svg path[fill="none"]').count());
+    const legend = (await c.locator('.legend').innerText()).replace(/\n/g, ' | ');
+    need(/^Prosthetic leg \(\d+ turns\) \| Intact leg \(\d+ turns\)$/.test(legend), charts[i] + ': ' + legend);
+  }
+  need(/sets two rides next to each other and not two legs in the same turn of the pedals/.test(await sec.locator('p.note').last().innerText()), 'no note on what is compared');
+  await sec.screenshot({ path: `${out}/${tag}-5b-sides.png` });
+  await noSideways('history with both legs');
+});
+
+await step('which rides are set side by side: the newest of each leg, a sound one before a poor one, and a choice of visit', async () => {
+  const made = await state(() => {
+    const S = window.GaitTracker.state, rides = S.data.sessions.filter((q) => q.patient === 'EXAMPLE' && q.activity === 'cycle');
+    const copy = (src, o) => { const x = JSON.parse(JSON.stringify(src)); x.id = 't' + Math.random().toString(36).slice(2); Object.assign(x, o.top || {}); Object.assign(x.m, o.m || {}); if (o.q) x.q.level = o.q; return x; };
+    const Lr = rides[2], Rr = rides[3], out = [];
+    // ONE: a ride of one leg alone.
+    out.push(copy(Lr, { top: { patient: 'ONE', date: '2026-05-04', savedAt: '2026-05-04T10:00:00.000Z' } }));
+    // TWO: two visits filmed from each side, at rates far apart at the later one.
+    for (const [date, rl, rr] of [['2026-03-02', 70, 71], ['2026-06-01', 80, 60]]) {
+      out.push(copy(Lr, { top: { patient: 'TWO', date, savedAt: date + 'T10:00:00.000Z' }, m: { cyCadence: rl } }), copy(Rr, { top: { patient: 'TWO', date, savedAt: date + 'T10:05:00.000Z' }, m: { cyCadence: rr } }));
+    }
+    // PICK: on one day, an early ride of the left leg, a later one, a still later one with poor tracking; and one of the right.
+    out.push(copy(Lr, { top: { patient: 'PICK', date: '2026-04-06', savedAt: '2026-04-06T09:00:00.000Z' }, m: { cyKneeTopL: 100 } }),
+      copy(Lr, { top: { patient: 'PICK', date: '2026-04-06', savedAt: '2026-04-06T09:10:00.000Z' }, m: { cyKneeTopL: 110 } }),
+      copy(Lr, { top: { patient: 'PICK', date: '2026-04-06', savedAt: '2026-04-06T09:20:00.000Z' }, m: { cyKneeTopL: 90 }, q: 'bad' }),
+      copy(Rr, { top: { patient: 'PICK', date: '2026-04-06', savedAt: '2026-04-06T09:30:00.000Z' }, m: { cyKneeTopR: 104 } }));
+    // RIGHT: the prosthesis on the right. PLAIN: no prosthesis.
+    out.push(copy(Lr, { top: { patient: 'RIGHT', side: 'right', date: '2026-04-07', savedAt: '2026-04-07T09:00:00.000Z' }, m: { cyKneeTopL: 120, cyCadence: 70 } }), copy(Rr, { top: { patient: 'RIGHT', side: 'right', date: '2026-04-07', savedAt: '2026-04-07T09:05:00.000Z' }, m: { cyKneeTopR: 112, cyCadence: 72 } }));
+    out.push(copy(Lr, { top: { patient: 'PLAIN', side: 'none', date: '2026-04-08', savedAt: '2026-04-08T09:00:00.000Z' }, m: { cyKneeTopL: 120, cyCadence: 70 } }), copy(Rr, { top: { patient: 'PLAIN', side: 'none', date: '2026-04-08', savedAt: '2026-04-08T09:05:00.000Z' }, m: { cyKneeTopR: 112, cyCadence: 72 } }));
+    S.data.sessions.push(...out);
+    return out.length;
+  });
+  need(made === 13, 'sessions made: ' + made);
+  const open = async (code) => { await page.getByRole('button', { name: 'Filming guide' }).click(); await page.getByRole('button', { name: 'History', exact: true }).click(); await page.selectOption('#h-patient', code); await page.waitForTimeout(150); };
+  const first = async () => { const fig = page.locator('#h-sides figure.chart').first(); await fig.locator('.table-toggle').click(); const r = await fig.locator('table tbody tr').first().evaluate((tr) => [...tr.children].map((td) => td.textContent)); const h = await fig.locator('table thead th').allInnerTexts(); await fig.locator('.table-toggle').click(); return { r, h }; };
+  await open('ONE');
+  need((await page.locator('#h-sides').count()) === 0, 'one leg alone is shown as both legs');
+  await open('TWO');
+  const picks = await page.$$eval('#h-pair option', (els) => els.map((e) => [e.value, e.selected]));
+  need(picks.length === 2 && picks[0][0] === '2026-06-01' && picks[0][1] === true && picks[1][0] === '2026-03-02', 'the visits offered: ' + JSON.stringify(picks));
+  let lede = await page.locator('#h-sides p.lede').innerText();
+  need(/^On 1 Jun 2026 /.test(lede) && /at 80 turns a minute, the intact \(right\) leg at 60\.$/.test(lede), lede);
+  const call = await page.locator('#h-sides p.callout').innerText();
+  need(/^The two rides were at different rates: 80 and 60 turns a minute\./.test(call) && /ride at the same resistance and about the same rate for both/.test(call), call);
+  await page.selectOption('#h-pair', '2026-03-02');
+  await page.waitForTimeout(150);
+  lede = await page.locator('#h-sides p.lede').innerText();
+  need(/^On 2 Mar 2026 /.test(lede) && /at 70 turns a minute, the intact \(right\) leg at 71\.$/.test(lede), lede);
+  need((await page.locator('#h-sides p.callout').count()) === 0, 'rides at 70 and 71 turns a minute are called unlike');
+  need((await page.$eval('#h-pair', (e) => e.value)) === '2026-03-02', 'the choice of visit did not hold');
+  await open('PICK');
+  let t = await first();
+  need(t.r[1] === '110°' && t.r[2] === '104°' && t.r[3] === '6° larger on the prosthetic (left) side.', 'the left leg should come from its newest sound ride: ' + t.r.join(' | '));
+  await open('RIGHT');
+  t = await first(); lede = await page.locator('#h-sides p.lede').innerText();
+  need(/the prosthetic \(right\) leg at 72 turns a minute, the intact \(left\) leg at 70\.$/.test(lede), lede);
+  need(t.h.join('|') === 'Measure|Prosthetic|Intact|Difference' && t.r[1] === '112°' && t.r[2] === '120°' && t.r[3] === '8° larger on the intact (left) side.', t.h.join('|') + ' : ' + t.r.join(' | '));
+  await open('PLAIN');
+  t = await first(); lede = await page.locator('#h-sides p.lede').innerText();
+  need(/the left leg at 70 turns a minute, the right leg at 72\.$/.test(lede), lede);
+  need(t.h.join('|') === 'Measure|Left|Right|Difference' && t.r[1] === '120°' && t.r[2] === '112°' && t.r[3] === '8° larger on the left side.', t.h.join('|') + ' : ' + t.r.join(' | '));
+  need(/^Left leg \(\d+ turns\) \| Right leg \(\d+ turns\)$/.test((await page.locator('#h-sides figure.chart').nth(1).locator('.legend').innerText()).replace(/\n/g, ' | ')), 'the legs are not named left and right');
+  // Leave the page as it was: the test patients go, EXAMPLE is shown again.
+  await state(() => { const S = window.GaitTracker.state; S.data.sessions = S.data.sessions.filter((q) => q.patient === 'EXAMPLE'); });
+  await page.getByRole('button', { name: 'Filming guide' }).click(); await page.getByRole('button', { name: 'History', exact: true }).click();
+  need((await page.$eval('#h-patient', (e) => e.value)) === 'EXAMPLE' && (await page.locator('#h-sides').count()) === 1, 'EXAMPLE is not shown again');
+});
+
 await step('the CSV carries the cycling columns', async () => {
   const f = await grab(() => page.getByRole('button', { name: 'Download as CSV' }).click());
   const lines = fs.readFileSync(f, 'utf8').split('\n'), head = lines[0].split(',');
@@ -222,6 +325,34 @@ print(json.dumps({'sheets': wb.sheetnames, 'rides': len(rides), 'legs': [r[i('Cy
   need(book.rides === 4 && book.legs.join() === 'Left,Left,Left,Right', JSON.stringify(book.legs));
   need(book.rate.every((v) => v > 40) && book.kneeL.slice(0, 3).every((v) => v > 90) && book.kneeL[3] === null && book.kneeR[3] > 90 && book.kneeR.slice(0, 3).every((v) => v === null), 'numbers in the wrong columns');
   need(book.walkRate.every((v) => v === null), 'a ride has a walking cadence');
+  hbook = f;
+  // Both legs on the bike: on the report as on the page, and as numbers on a sheet of its own.
+  need(book.sheets.join() === 'Progress,Sessions,Both legs on the bike', book.sheets.join());
+  const kept = await state(() => { const x = window.GaitTracker.state.data.sessions.filter((q) => q.activity === 'cycle'); return { l: x[2].m, r: x[3].m, tl: x[2].cycle.turns, tr: x[3].cycle.turns, cl: x[2].curves, cr: x[3].curves }; });
+  const sides = py(`
+import openpyxl, json
+wb = openpyxl.load_workbook('${f}')
+sh = wb['Both legs on the bike']
+rows = [[c.value for c in r] for r in sh.iter_rows(min_row=1, max_row=sh.max_row)]
+texts = [str(c.value) for row in wb['Progress'].iter_rows() for c in row if c.value is not None]
+print(json.dumps({'rows': rows, 'texts': texts}, default=str))
+`);
+  const R = sides.rows, find = (label) => R.find((r) => r[0] === label);
+  need(R[0].slice(0, 5).join('|') === 'Measure|Prosthetic leg (left)|Intact leg (right)|Difference: prosthetic leg (left) minus intact leg (right)|Unit', R[0].join('|'));
+  for (const [label, key, whole] of [['Pedalling rate of the ride', 'cyCadence', true], ['Knee bend at its most', 'cyKneeTop'], ['Knee bend at its least', 'cyKneeBottom'], ['Knee bend range', 'cyKneeRange'], ['Hip bend at its most', 'cyHipMost'], ['Hip bend at its least', 'cyHipLeast'], ['Hip range', 'cyHipRange'], ['Ankle movement', 'cyAnkleRange'], ['Trunk forward lean during the ride', 'cyLean', true]]) {
+    const r = find(label), n = R.indexOf(r) + 1;
+    need(r && r[1] === kept.l[key + (whole ? '' : 'L')] && r[2] === kept.r[key + (whole ? '' : 'R')], label + ': ' + JSON.stringify(r && r.slice(0, 3)));
+    need(r[3] === '=B' + n + '-C' + n, label + ': the difference is not worked out by a formula: ' + r[3]);
+  }
+  const turns = find('Whole turns of the pedals measured');
+  need(turns && turns[1] === kept.tl && turns[2] === kept.tr && turns[3] === null, 'turns: ' + JSON.stringify(turns));
+  const h = R.findIndex((r) => r[0] === 'Share of the turn (%)');
+  need(h > 0 && R[h].slice(1, 7).join('|') === 'Knee bend, prosthetic leg (left) (°)|Knee bend, intact leg (right) (°)|Hip bend, prosthetic leg (left) (°)|Hip bend, intact leg (right) (°)|Ankle, shin to foot, prosthetic leg (left) (°)|Ankle, shin to foot, intact leg (right) (°)', (R[h] || []).join('|'));
+  const curve = R.slice(h + 1, h + 102);
+  need(curve.length === 101 && curve[0][0] === 0 && curve[100][0] === 100 && curve.every((r, k) => r[1] === kept.cl.kneeCyL[k] && r[2] === kept.cr.kneeCyR[k] && r[5] === kept.cl.ankleCyL[k] && r[6] === kept.cr.ankleCyR[k]), 'the curves on the sheet are not the saved ones');
+  const T = sides.texts.join(' \n ');
+  for (const w of ['Both legs on the bike', 'this patient was filmed on the bike from each side', 'Side-to-side differences on the bike', 'Knee bend, both legs', 'Hip bend, both legs', 'Ankle, both legs', 'The other sheets in this workbook', 'each measure for each leg with the difference worked out by a formula']) need(T.includes(w), 'the report lacks: ' + w);
+  need(res.notes.sheets.Progress[2] >= 4 + 10, 'pictures on the report: ' + res.notes.sheets.Progress[2]);
 });
 
 let xlsx;
@@ -289,6 +420,20 @@ print(json.dumps({'bad': bad[:10], 'rates': rates}))
 `);
   need(r.bad.length === 0, 'error cells: ' + r.bad.join(', '));
   need(r.rates.length > 20 && r.rates.every((x) => Math.abs(x[1] - 60 / x[0]) < 1e-6), 'the rate formula does not give 60 over the time of the turn');
+  // The history workbook: the differences between the legs come out as the first leg less the second.
+  if (hbook) {
+    execFileSync(soffice, ['--headless', '--convert-to', 'xlsx:Calc MS Excel 2007 XML', '--outdir', dir, hbook], { stdio: 'ignore', timeout: 120000, env: Object.assign({}, process.env, { HOME: OUT }) });
+    const h = py(`
+import openpyxl, json
+wb = openpyxl.load_workbook('${path.join(dir, path.basename(hbook))}', data_only=True)
+bad = [sh.title + '!' + c.coordinate + ' ' + c.value for sh in wb for row in sh.iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith('#')]
+rows = [[c.value for c in r[:4]] for r in wb['Both legs on the bike'].iter_rows(min_row=2, max_row=11)]
+print(json.dumps({'bad': bad[:10], 'rows': rows}))
+`);
+    need(h.bad.length === 0, 'error cells in the history workbook: ' + h.bad.join(', '));
+    const diffs = h.rows.filter((x) => typeof x[3] === 'number');
+    need(diffs.length === 9 && diffs.every((x) => Math.abs(x[3] - (x[1] - x[2])) < 1e-6), 'the differences between the legs: ' + JSON.stringify(h.rows));
+  }
   execFileSync(soffice, ['--headless', '--convert-to', 'pdf', '--outdir', dir, xlsx], { stdio: 'ignore', timeout: 120000, env: Object.assign({}, process.env, { HOME: OUT }) });
   const pdf = made.replace(/\.xlsx$/, '.pdf');
   if (fs.existsSync(pdf)) { try { execFileSync('pdftoppm', ['-r', '60', '-png', '-f', '1', '-l', '2', pdf, `${out}/${tag}-6-report`]); } catch (e) { /* a picture of the report is a convenience */ } }
