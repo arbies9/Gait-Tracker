@@ -119,7 +119,7 @@ print(json.dumps({'texts': [str(c.value) for row in wb['Report'].iter_rows() for
   await page.waitForSelector('#h-excel');
   const hist = await grab(() => page.click('#h-excel'));
   try { res = JSON.parse(execFileSync('python3', ['test/xlsx_check.py', hist]).toString()); } catch (e) { res = JSON.parse(e.stdout.toString()); }
-  check('History: a valid workbook named for the patient, with the progress sheet and the sessions sheet', res.problems.length === 0 && Object.keys(res.notes.sheets || {}).join() === 'Progress,Sessions' && /^gait-tracker_EXAMPLE_\d{4}-\d{2}-\d{2}\.xlsx$/.test(path.basename(hist)), res.problems.join(' || ') || path.basename(hist) + ' ' + JSON.stringify(res.notes.sheets));
+  check('History: a valid workbook named for the patient, with the progress sheet, the sessions sheet and the two legs on the bike', res.problems.length === 0 && Object.keys(res.notes.sheets || {}).join() === 'Progress,Sessions,Both legs on the bike' && /^gait-tracker_EXAMPLE_\d{4}-\d{2}-\d{2}\.xlsx$/.test(path.basename(hist)), res.problems.join(' || ') || path.basename(hist) + ' ' + JSON.stringify(res.notes.sheets));
   const hshown = await page.evaluate(() => ({
     sum: document.querySelector('#history-body .p-sum').textContent, rows: [...document.querySelectorAll('#history-body .prow')].map((x) => [x.querySelector('.p-link').textContent, x.querySelector('.p-vals b').textContent, x.querySelector('.p-call b').textContent]),
     measures: [...document.querySelectorAll('#h-metric option')].map((o) => o.textContent), sessions: window.GaitTracker.state.data.sessions.map((x) => [x.patient, x.date, x.m.cadence, x.m.stepTimeL, x.note]) }));
@@ -136,7 +136,9 @@ print(json.dumps({'texts': [str(c.value) for row in rep.iter_rows() for c in row
   const same = (a, b) => (a == null && b == null) || a === b;
   check('History: the count of changes and every measure’s row, as the page words them', hbook.texts.includes(hshown.sum) && hshown.rows.length > 5 && hshown.rows.every(([name, to, call]) => HT.includes(name) && HT.includes(to) && HT.includes(call)), hshown.sum);
   const charts = hbook.pics.filter((p) => p[0] >= 864).length, sparks = hbook.pics.filter((p) => p[0] === 124).length;
-  check('History: a small line for every row and a chart for every measure the page offers', sparks === hshown.rows.length && charts === hshown.measures.length && hshown.measures.every((m) => hbook.texts.includes(m + ' over time')), sparks + ' small lines, ' + charts + ' charts');
+  // Besides a chart for every measure: the four charts of the two legs on the bike, as the page shows them for the visit filmed from each side.
+  const sideCharts = await page.locator('#h-sides figure.chart h3').allInnerTexts();
+  check('History: a small line for every row, a chart for every measure the page offers, and the charts of both legs on the bike', sparks === hshown.rows.length && sideCharts.length === 4 && charts === hshown.measures.length + sideCharts.length && hshown.measures.every((m) => hbook.texts.includes(m + ' over time')) && sideCharts.every((t) => hbook.texts.includes(t)), sparks + ' small lines, ' + charts + ' charts, of which ' + sideCharts.length + ' for both legs');
   check('History: every saved session with its numbers, dates as dates', hbook.rows.length === hshown.sessions.length && hshown.sessions.every((x) => hbook.rows.some((r) => r[0] === x[0] && r[1] === x[1] && same(r[2], x[2]) && same(r[3], x[3]) && (r[4] || '') === (x[4] || ''))) && hbook.fonts.join() === 'Arial', hbook.rows.length + ' sessions; ' + hbook.head.length + ' columns');
   fs.copyFileSync(hist, path.join(OUT, 'history.xlsx'));
   // a patient with a single visit, and an awkward code
